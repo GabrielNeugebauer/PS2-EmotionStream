@@ -168,7 +168,7 @@ struct pm_video {
 	uint16_t frag, nfrags;
 	uint32_t size; /* of the whole frame */
 	uint8_t flags;
-	uint8_t reserved;
+	uint8_t input; /* the last INPUT before the picture was taken: seq % 128 + 128, or 0 */
 	uint8_t rumble[4]; /* pad 1 small, large, pad 2 small, large */
 	uint16_t aspect; /* width / height of the original picture * 1000; 0: show as is */
 	uint32_t sum; /* Adler-32 of the header up to here, then the payload */

@@ -49,6 +49,10 @@ UDP checksums.
 state of both controllers, so a lost message corrects itself. It doubles as the
 keep-alive: the host ends the session after 5 seconds without one.
 
+Each video packet has the sequence number of the last `INPUT` that the host had
+received when it took the picture (modulo 128, plus 128; 0 if unknown). The
+client uses it to measure how long it takes until input becomes visible.
+
 **Nack**, client to host. Lists missing fragments of the oldest incomplete
 frame, or asks for a keyframe if a frame has been incomplete for 60 ms.
 

@@ -66,7 +66,8 @@ void capture_close(struct capture *c);
 /* ---- video.c ---- */
 
 struct video;
-typedef void (*frame_fn)(void *arg, const uint8_t *data, int size, int key, int aspect);
+/* `input` is what input_tag was when the picture was taken. */
+typedef void (*frame_fn)(void *arg, const uint8_t *data, int size, int key, int aspect, int input);
 struct video *video_start(enum source source, int monitor, int width, int height, int fps, int kbps, frame_fn fn, void *arg);
 void video_force_key(struct video *v);
 void video_stop(struct video *v);
@@ -80,6 +81,7 @@ void audio_stop(struct audio *a);
 
 /* ---- input.c ---- */
 
+extern volatile uint8_t input_tag; /* for pm_video.input */
 void input_open(void);
 void input_update(int port, const struct pm_pad *pad);
 void input_rumble(uint8_t out[4]);

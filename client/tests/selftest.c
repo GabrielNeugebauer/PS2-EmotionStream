@@ -71,7 +71,7 @@ int main(void)
 				bad++;
 			}
 			busy += (u32)(cpu_ticks() - t0);
-			video_present(1, passes > 0);
+			video_present(1, passes > 0, NULL);
 		}
 		passes++;
 		snprintf(text, sizeof(text), "%u+%u %uus sum %08x", n, bad, (u32)(busy / n / 295), s_sum);

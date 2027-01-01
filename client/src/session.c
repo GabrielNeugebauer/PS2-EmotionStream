@@ -369,7 +369,7 @@ static int handle(struct session *s, const uint8_t *buf, int n)
 		    s->input_seq - t->seq < 64) {
 			s->status = *t;
 			s->status_ms = stamp(plat_ms());
-			s->rtt_ms = plat_ms() - s->input_ms[t->seq % 64];
+			s->rtt_ms = plat_ms() - s->input_ms[t->seq % 128];
 		}
 		return 0;
 	}
@@ -414,7 +414,7 @@ void session_input(struct session *s, const struct pm_pad pad[2], uint32_t decod
 	msg.session = s->id;
 	msg.seq = ++s->input_seq;
 	memcpy(msg.pad, pad, sizeof(msg.pad));
-	s->input_ms[msg.seq % 64] = plat_ms();
+	s->input_ms[msg.seq % 128] = plat_ms();
 	msg.decode_us = decode_us;
 	msg.frames_lost = s->rx.lost;
 	send_signed(s, &msg, sizeof(msg));

@@ -65,7 +65,7 @@ void ui_bar(int col, int row, int width, int value, int max)
 static void show(void)
 {
 	video_set_ui(s_canvas);
-	video_present(0, 1);
+	video_present(0, 1, NULL);
 }
 
 void ui_end(const char *hint)

@@ -27,7 +27,7 @@ struct video_fit {
 	int x, y;      /* position, in pixels and lines */
 };
 
-/* Signalled on every vertical blank, for the input thread. */
+/* Signalled on every vertical blank. */
 extern int video_vsync_sema;
 
 int video_init(enum video_mode mode);
@@ -47,7 +47,14 @@ void video_set_fit(const struct video_fit *fit, int aspect);
 /* Upload the canvas as the UI layer. */
 void video_set_ui(const u8 *canvas);
 
-/* Compose the next screen and show it at the next vertical blank. */
-void video_present(int show_video, int show_ui);
+/* In cpu_ticks(). */
+struct video_timing {
+	u32 done;   /* when the screen was ready */
+	u32 waited; /* how much of the time went by because the last one was not visible yet */
+	u32 vsync;  /* the vertical blank before the one that will show it */
+};
+
+/* Compose the next screen and show it at the next vertical blank. `timing` may be NULL. */
+void video_present(int show_video, int show_ui, struct video_timing *timing);
 
 #endif

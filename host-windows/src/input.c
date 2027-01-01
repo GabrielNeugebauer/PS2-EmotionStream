@@ -24,6 +24,8 @@ static const struct {
 	{RIGHT, XUSB_GAMEPAD_DPAD_RIGHT},
 };
 
+volatile uint8_t input_tag;
+
 static PVIGEM_CLIENT s_bus;
 static int s_connected, s_failed;
 static struct {
@@ -102,6 +104,7 @@ void input_open(void)
 	memset(s_rest, 0, sizeof(s_rest));
 	s_mouse_buttons = 0;
 	s_failed = 0;
+	input_tag = 0;
 	connect_bus();
 }
 

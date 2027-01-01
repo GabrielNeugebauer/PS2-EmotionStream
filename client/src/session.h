@@ -35,7 +35,7 @@ struct session {
 	volatile uint16_t aspect;             /* see struct pm_video */
 	struct pm_status status;              /* last one received */
 	volatile uint32_t status_ms, rtt_ms;  /* when it came, and the input round trip */
-	uint32_t input_ms[64];                /* when each input was sent */
+	uint32_t input_ms[128];               /* when each input was sent */
 	volatile uint32_t packets, bytes;
 	struct rx rx;
 };

@@ -17,6 +17,7 @@ struct video {
 	int ok;
 	volatile int running;
 	volatile LONG want_key;
+	int input; /* see frame_fn */
 	struct capture *capture;
 	AVCodecContext *enc;
 	AVFrame *frame;
@@ -59,7 +60,7 @@ static void encode(struct video *v, int64_t pts)
 		return;
 	while (avcodec_receive_packet(v->enc, v->packet) >= 0) {
 		v->fn(v->arg, v->packet->data, v->packet->size, !!(v->packet->flags & AV_PKT_FLAG_KEY),
-		      v->capture ? capture_aspect(v->capture) : 0);
+		      v->capture ? capture_aspect(v->capture) : 0, v->input);
 		av_packet_unref(v->packet);
 	}
 }
@@ -90,6 +91,7 @@ static DWORD WINAPI video_thread(void *arg)
 		int changed = v->capture ? capture_wait(v->capture, IDLE_MS) : 0;
 		double early, t;
 
+		v->input = input_tag;
 		if (changed < 0 || !v->capture) {
 			/* Another resolution, a game going full screen, a UAC prompt or the
 			   lock screen. Keep sending the last picture until it is over. */
@@ -103,8 +105,10 @@ static DWORD WINAPI video_thread(void *arg)
 		early = due - interval / 2;
 		if (early > now()) {
 			sleep_until(early);
-			if (v->capture && v->source == SOURCE_SCREEN && capture_wait(v->capture, 0) > 0)
+			if (v->capture && v->source == SOURCE_SCREEN && capture_wait(v->capture, 0) > 0) {
 				changed = 1;
+				v->input = input_tag;
+			}
 		}
 		t = now();
 		due = max(due + interval, t + interval / 2);

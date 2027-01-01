@@ -39,7 +39,7 @@ static const u8 *s_clip;
 static u32 s_clip_size;
 static int s_starts;
 static int s_nack_next = PM_MAX_FRAGS;
-static u32 s_audio_seq;
+static u32 s_audio_seq, s_seen;
 
 /* clip[]: repeated { u32 width, height, rate, size; the clip } */
 static void choose_clip(const struct pm_start *m)
@@ -91,6 +91,7 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 	v->frag = frag;
 	v->size = size;
 	v->flags = pos == s_first_pos ? PM_VIDEO_KEY : 0;
+	v->input = s_seen ? s_seen % 128 + 128 : 0;
 	len = frag + 1u < v->nfrags ? PM_VIDEO_PAYLOAD : size - frag * PM_VIDEO_PAYLOAD;
 	memcpy(out + sizeof(*v), s_clip + pos + 4 + frag * PM_VIDEO_PAYLOAD, len);
 	v->aspect = s_test ? 0 : 1778;
@@ -307,6 +308,7 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		break;
 	case PM_INPUT:
 		s_inputs++;
+		s_seen = ((const struct pm_input *)buf)->seq;
 		memcpy(&s_last, buf, sizeof(s_last));
 		break;
 	case PM_REPORT:
@@ -345,7 +347,7 @@ int __wrap_getsockname(int s, struct sockaddr *a, socklen_t *l)
 /* The emulator decodes far quicker than the console. Take the time the real one
    might need, so that some sizes are too much for it. */
 #ifndef US_PER_BLOCK
-#define US_PER_BLOCK 14
+#define US_PER_BLOCK 9
 #endif
 int __real_MPEG_DecodeAccessUnit(void *dst);
 int __wrap_MPEG_DecodeAccessUnit(void *dst)

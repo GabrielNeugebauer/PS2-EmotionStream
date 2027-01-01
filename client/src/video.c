@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <syscallnr.h>
+#include <timer.h>
 
 #include "libmpeg.h"
 
@@ -45,6 +46,7 @@ static struct video_fit s_fit = {0, 0, 100, 100, 0, 0};
 static int s_aspect;
 
 static volatile int s_flip_pending = -1;
+static volatile u32 s_vsync_at; /* cpu_ticks() */
 static int s_flip_sema = -1;
 
 /* Decoder output and the DMA chain that uploads it. */
@@ -78,6 +80,7 @@ static void show_buffer(const framebuffer_t *fb)
 static int vsync_handler(int cause)
 {
 	(void)cause;
+	s_vsync_at = cpu_ticks();
 	if (s_flip_pending >= 0) {
 		framebuffer_t *fb = &s_fb[s_flip_pending];
 		show_buffer(fb);
@@ -356,8 +359,8 @@ int video_init(enum video_mode mode)
 
 	MPEG_Initialize(feed_ipu, NULL, on_sequence, NULL, &s_pts);
 
-	video_present(0, 0);
-	video_present(0, 0);
+	video_present(0, 0, NULL);
+	video_present(0, 0, NULL);
 	graph_enable_output();
 	return 0;
 }
@@ -371,8 +374,8 @@ void video_set_mode(enum video_mode mode)
 		WaitSema(s_flip_sema);
 	graph_disable_output();
 	start_mode(mode);
-	video_present(0, 0); /* what is in the memory now is not a picture */
-	video_present(0, 0);
+	video_present(0, 0, NULL); /* what is in the memory now is not a picture */
+	video_present(0, 0, NULL);
 	graph_enable_output();
 }
 
@@ -497,8 +500,10 @@ static struct rect video_rect(void)
 	return r;
 }
 
-void video_present(int show_video, int show_ui)
+void video_present(int show_video, int show_ui, struct video_timing *timing)
 {
+	u32 wait = cpu_ticks();
+	int enabled;
 	framebuffer_t *fb = &s_fb[s_back];
 	qword_t *q = s_draw->data;
 	struct rect to = video_rect();
@@ -512,6 +517,7 @@ void video_present(int show_video, int show_ui)
 	/* The back buffer is still on screen until the last flip has happened. */
 	while (s_flip_pending >= 0)
 		WaitSema(s_flip_sema);
+	wait = cpu_ticks() - wait;
 
 	q = draw_setup_environment(q, 0, fb, &s_z);
 	if (fb->psm == GS_PSM_16S) {
@@ -535,6 +541,14 @@ void video_present(int show_video, int show_ui)
 	dma_channel_send_normal(DMA_CHANNEL_GIF, s_draw->data, q - s_draw->data, 0, 0);
 	draw_wait_finish();
 
+	enabled = DIntr();
 	s_flip_pending = s_back;
+	if (timing) {
+		timing->done = cpu_ticks();
+		timing->waited = wait;
+		timing->vsync = s_vsync_at;
+	}
+	if (enabled)
+		EIntr();
 	s_back ^= 1;
 }

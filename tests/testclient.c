@@ -25,6 +25,11 @@ uint32_t plat_ms(void)
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+uint32_t plat_ticks(void)
+{
+	return plat_ms() * 1000 * TICKS_PER_US;
+}
+
 void plat_random(uint8_t *out, int len)
 {
 	if (getrandom(out, len, 0) != len)

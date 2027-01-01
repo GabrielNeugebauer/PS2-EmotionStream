@@ -29,6 +29,9 @@
 #define PRIO_DECODE 0x60
 
 #define CLIENT_TIMEOUT_MS 5000
+#define SPARE_PICTURES 60 /* see measure_delay() */
+#define SPARE_US 2000
+#define STRAGGLERS 2
 #define NO_PICTURE_MS 10000
 #define WAKE_MS 50
 
@@ -40,6 +43,11 @@ static u8 *s_rx_memory;
 static int s_sock = -1;
 
 /* ---- platform hooks for session.c ---- */
+
+uint32_t plat_ticks(void)
+{
+	return cpu_ticks();
+}
 
 uint32_t plat_ms(void)
 {
@@ -136,19 +144,38 @@ static int adjust(struct video_fit *f, u32 pressed, u16 held)
 	return !(pressed & (PAD_CROSS | PAD_CIRCLE));
 }
 
+#define POLL_US 2000
+#define INPUT_MS 20     /* without a change; longer than a picture, or changes would go twice */
+#define UNPLUGGED_MS 50
+
 static void input_thread(void *arg)
 {
-	struct pm_pad pad[2];
+	struct pm_pad pad[2], sent[2], good[2];
+	u32 sent_ms = 0, good_ms[2] = {0, 0};
 	u16 before = 0;
+	int i;
 	int ignore = 0; /* until everything is released, so that no press leaks into the game */
 
 	(void)arg;
+	memset(sent, 0, sizeof(sent));
+	memset(good, 0, sizeof(good));
 	while (s_running) {
 		u16 now, fresh;
 		u32 edges;
 
-		WaitSema(video_vsync_sema);
+		/* The controllers are read at every vertical blank, but the result gets
+		   here some time after it. Who looks at the blank itself finds what is a
+		   whole picture old, so look often and pass on what is new at once. */
+		DelayThread(POLL_US);
 		pad_read(pad);
+		for (i = 0; i < 2; i++) {
+			if (pad[i].flags & PM_PAD_CONNECTED) {
+				good[i] = pad[i];
+				good_ms[i] = plat_ms();
+			} else if (plat_ms() - good_ms[i] < UNPLUGGED_MS) {
+				pad[i] = good[i]; /* only busy for a moment */
+			}
+		}
 		memcpy(s_pads, pad, sizeof(s_pads));
 		now = pad[0].buttons;
 		fresh = now & ~before;
@@ -181,7 +208,11 @@ static void input_thread(void *arg)
 				ignore = 0;
 			memset(pad, 0, sizeof(pad)); /* do not leave anything held on the host */
 		}
-		session_input(&s_session, pad, s_decode_us);
+		if (memcmp(pad, sent, sizeof(pad)) || plat_ms() - sent_ms >= INPUT_MS) {
+			session_input(&s_session, pad, s_decode_us);
+			memcpy(sent, pad, sizeof(sent));
+			sent_ms = plat_ms();
+		}
 		pad_rumble(0, s_session.rumble[0], s_session.rumble[1]);
 		pad_rumble(1, s_session.rumble[2], s_session.rumble[3]);
 	}
@@ -253,10 +284,17 @@ static void describe_input(struct ui_overlay *o)
 }
 
 /* Everything measured since the stream began; used by the speed test. */
+/* How long the last pictures took, smoothed: from the arrival of the last packet
+   until they were visible, and since the newest input that the PC knew of when it
+   took them. What the game and the TV add is not in there. */
+static u32 s_screen_us, s_input_ms;
+
 struct result {
 	u32 ms, frames, shown, lost, bytes;
 	u64 decode, wait, motion, color; /* sums over shown frames, in cycles */
 	u32 worst;
+	u64 screen_us, input_ms; /* see measure_delay() */
+	u32 delays, inputs;
 };
 
 static u32 average_us(u64 cycles, u32 frames)
@@ -306,7 +344,10 @@ static int update_overlay(u32 started, const char *test)
 	} else if (s_stats) {
 		snprintf(LINE(&o), "%lu fps  %lu.%lu Mbps  lost %lu", UL(fps), UL(kbps / 1000), UL(kbps / 100 % 10),
 			 UL(s_session.rx.lost));
-		snprintf(LINE(&o), "decode %lu.%lu ms", UL(s_decode_us / 1000), UL(s_decode_us / 100 % 10));
+		snprintf(LINE(&o), "decode %lu.%lu, to screen %lu ms", UL(s_decode_us / 1000 % 1000), UL(s_decode_us / 100 % 10),
+			 UL(s_screen_us / 1000 % 1000));
+		if (s_input_ms)
+			snprintf(LINE(&o), "input to screen %lu ms", UL(s_input_ms));
 		describe_input(&o);
 	} else if (now - started < HINT_MS) {
 		snprintf(LINE(&o), "Hold Select + L1 + R1 and press");
@@ -322,26 +363,63 @@ static int update_overlay(u32 started, const char *test)
 
 static struct rx_slot *s_last; /* the last picture of a stream with a limit */
 
+/* A picture that finishes just after a vertical blank has to wait for the next
+   one. Once that has happened, so do all others after it: each one waits for the
+   one before. It gets worse with time because the PC sends slightly more than the
+   59.94 pictures a second of the TV. So watch whether, for a while, (nearly) every
+   picture could have been shown one blank earlier. Leaving out one makes it so.
+   Returns whether to do that. */
+static int measure_delay(struct result *res, const struct video_timing *v, u32 begun, u32 ready, int input)
+{
+	static u32 n, tight;
+	const u32 period = video_refresh() == 50 ? 20000 : 16683;
+	s32 spare = v->vsync - (ready + (v->done - begun - v->waited));
+	u32 us = (s32)(v->vsync - ready) / TICKS_PER_US + period, ms;
+	int late = 0;
+
+	s_screen_us = s_screen_us ? (s_screen_us * 15 + us) / 16 : us;
+	res->screen_us += us;
+	if (!res->delays++)
+		n = 0;
+	if (input) {
+		ms = plat_ms() - s_session.input_ms[input % 128] + ((s32)(v->vsync - v->done) / TICKS_PER_US + period) / 1000;
+		if (ms < 1000) {
+			s_input_ms = s_input_ms ? (s_input_ms * 15 + ms + 8) / 16 : ms;
+			res->input_ms += ms;
+			res->inputs++;
+		}
+	}
+
+	if (!n)
+		tight = 0;
+	tight += spare < SPARE_US * TICKS_PER_US;
+	if (++n == SPARE_PICTURES) {
+		late = tight <= STRAGGLERS;
+		n = 0;
+	}
+	return late;
+}
+
 /* Runs until the stream ends, or for `limit` ms. */
 static void stream(struct result *res, u32 limit, const char *test)
 {
-	int need_key = 0, overlay = 0, threads;
+	int need_key = 0, overlay = 0, late = 0, threads;
 	u32 started = plat_ms(), last_frame = started;
 
 	memset(res, 0, sizeof(*res));
 	s_last = NULL;
 	s_running = 1;
 	s_quit = s_adjust = s_fit_changed = 0;
-	s_decode_us = 0;
-	video_present(0, 0);
+	s_decode_us = s_screen_us = s_input_ms = 0;
+	video_present(0, 0, NULL);
 	audio_start();
 	threads = spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
 	threads += spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
 
 	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit + 200)) {
 		struct rx_slot *slot = rx_take(&s_session.rx);
-		int show, ok;
-		u32 t;
+		int show, ok, input;
+		u32 t, begun, ready;
 
 		if (test && s_pads[0].buttons & PAD_CIRCLE)
 			s_quit = 1;
@@ -358,7 +436,11 @@ static void stream(struct result *res, u32 limit, const char *test)
 			continue;
 		}
 		/* When behind, skip showing frames to catch up. */
-		show = rx_ready(&s_session.rx) < 2;
+		show = !late && rx_ready(&s_session.rx) < 2;
+		late = 0;
+		ready = slot->ready_at;
+		input = slot->input;
+		begun = plat_ticks();
 		ok = video_decode(slot->data, slot->size, show);
 		if (ok && limit && plat_ms() - started >= limit)
 			s_last = slot; /* keep it, see decode_alone() */
@@ -384,8 +466,12 @@ static void stream(struct result *res, u32 limit, const char *test)
 		}
 		overlay = update_overlay(started, test);
 		video_set_fit(&s_cfg.fit, s_session.aspect);
-		if (show)
-			video_present(1, overlay);
+		if (show) {
+			struct video_timing timing;
+
+			video_present(1, overlay, &timing);
+			late = measure_delay(res, &timing, begun, ready, input);
+		}
 		if (s_last)
 			break;
 	}
@@ -397,9 +483,17 @@ static void stream(struct result *res, u32 limit, const char *test)
 	while (threads--)
 		WaitSema(s_done_sema);
 	audio_stop();
-	video_present(0, 0);
+	video_present(0, 0, NULL);
 	if (test)
 		return;
+	if (!s_session.ended && res->delays) {
+		char text[108];
+
+		snprintf(text, sizeof(text), "delay: picture to screen %lu.%lu ms, input to screen %lu ms, shown %lu of %lu",
+			 UL(res->screen_us / res->delays / 1000), UL(res->screen_us / res->delays / 100 % 10),
+			 UL(res->inputs ? res->input_ms / res->inputs : 0), UL(res->shown), UL(res->frames));
+		session_report(&s_session, text);
+	}
 	if (s_session.ended != 1)
 		session_stop(&s_session); /* it may still be sending, even if nothing gets here */
 	if (s_session.ended == 3)

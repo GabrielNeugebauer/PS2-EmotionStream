@@ -64,6 +64,7 @@ static struct rx_slot *allocate(struct rx *rx, const struct pm_video *v)
 		s->size = v->size;
 		s->nfrags = v->nfrags;
 		s->key = v->flags & PM_VIDEO_KEY;
+		s->input = v->input;
 		s->got = 0;
 		s->highest = 0;
 		s->nack_ms = 0;
@@ -126,6 +127,8 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 		rx->next = s->frame;
 	}
 	while ((s = find(rx, rx->next)) && s->state == COMPLETE) {
+		barrier();
+		s->ready_at = plat_ticks();
 		barrier();
 		s->state = READY;
 		rx->next++;

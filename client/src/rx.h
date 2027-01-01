@@ -7,6 +7,10 @@
 
 #include "proto.h"
 
+/* A clock for short times: 295 ticks a microsecond, wraps after 14 seconds. */
+#define TICKS_PER_US 295
+uint32_t plat_ticks(void);
+
 /* A time to remember, where 0 means never. Rounded down: a time in the future
    would look like one long ago. */
 static inline uint32_t stamp(uint32_t ms)
@@ -23,7 +27,8 @@ struct rx_slot {
 	uint32_t frame;
 	uint32_t size;
 	uint16_t nfrags, got, highest;
-	uint8_t key;
+	uint8_t key, input;
+	uint32_t ready_at; /* plat_ticks() */
 	uint32_t last_ms, nack_ms;
 	uint32_t have[PM_MAX_FRAGS / 32];
 	uint8_t *data;

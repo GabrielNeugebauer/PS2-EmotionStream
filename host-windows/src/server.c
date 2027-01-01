@@ -145,7 +145,7 @@ static void printable(char *s)
 
 /* ---- sending ---- */
 
-static void on_frame(void *arg, const uint8_t *data, int size, int key, int aspect)
+static void on_frame(void *arg, const uint8_t *data, int size, int key, int aspect, int input)
 {
 	struct stream *s = arg;
 	int i, count = (size + PM_VIDEO_PAYLOAD - 1) / PM_VIDEO_PAYLOAD;
@@ -165,6 +165,7 @@ static void on_frame(void *arg, const uint8_t *data, int size, int key, int aspe
 	v.nfrags = (uint16_t)count;
 	v.size = size;
 	v.flags = key ? PM_VIDEO_KEY : 0;
+	v.input = (uint8_t)input;
 	v.aspect = (uint16_t)min(aspect, 65535);
 	input_rumble(v.rumble);
 
@@ -538,6 +539,7 @@ static void on_input(const struct pm_input *m, const struct sockaddr_in *from)
 	memcpy(s->pad, m->pad, sizeof(s->pad));
 	input_update(0, &m->pad[0]);
 	input_update(1, &m->pad[1]);
+	input_tag = m->seq % 128 + 128;
 	if (m->seq % STATUS_EVERY == 0) {
 		memset(&msg, 0, sizeof(msg));
 		head(&msg, PM_STATUS);
