@@ -55,6 +55,12 @@ static int s_CSCID;
 static u8 s_CSCFlag;
 static u32 s_BitsBuffered;
 static u32 s_LocalBits;
+/* PS2-EmotionStream: bits that were taken from s_LocalBits but which the IPU
+   does not know about yet. Every command can skip up to 32 bits before it does
+   its work, so this goes along with the next one instead of costing one more. */
+static u32 s_Skip;
+static int s_BDECPending;
+static int s_PCT;
 
 static const u32 s_QmIntra[16] __attribute__((aligned(16))) = {
     0x13101008,
@@ -150,6 +156,8 @@ void _MPEG_Initialize(_MPEGContext *mc, int (*data_cb)(void *userdata), void *cb
     s_CSCID         = AddDmacHandler2(3, _mpeg_dmac_handler, 0, &s_CSCParam);
     s_BitsBuffered  = 0;
     s_LocalBits     = 0;
+    s_Skip          = 0;
+    s_BDECPending   = 0;
 }
 
 void _MPEG_Destroy(void)
@@ -345,6 +353,8 @@ void _MPEG_ResetInput(void)
         ;
     s_BitsBuffered = 0;
     s_LocalBits    = 0;
+    s_Skip         = 0;
+    s_BDECPending  = 0;
     *s_pEOF        = 0;
 }
 
@@ -475,59 +485,68 @@ static inline u32 _ipu_sync_data(void)
     return cmd & IPU_CMD_BUSY ? _ipu_sync_data_busy() : (u32)cmd;
 }
 
-unsigned int _ipu_get_bits(unsigned int bits)
+/* Starts a command that first skips what has been used up. */
+static inline void _ipu_command(u32 cmd)
 {
-    u32 ret;
+    *R_EE_IPU_CMD = cmd | s_Skip;
+    s_Skip        = 0;
+}
 
-    _ipu_sync();
+static inline void _ipu_need_bits(unsigned int bits)
+{
     if (s_BitsBuffered < bits) {
-        *R_EE_IPU_CMD  = IPU_COMMAND_FDEC;
+        _ipu_sync();
+        _ipu_command(IPU_COMMAND_FDEC);
         s_LocalBits    = _ipu_sync_data();
         s_BitsBuffered = 32;
     }
-    *R_EE_IPU_CMD  = IPU_COMMAND_FDEC | bits;
-    s_BitsBuffered = s_BitsBuffered - bits;
-    ret            = s_LocalBits >> ((32 - bits) & 0x1f);
-    s_LocalBits    = s_LocalBits << (bits & 0x1f);
+}
+
+/* Only for bits that are known to be there, and fewer than 32. */
+static inline void _ipu_drop_bits(unsigned int bits)
+{
+    s_BitsBuffered -= bits;
+    s_LocalBits <<= bits;
+    s_Skip += bits;
+}
+
+unsigned int _MPEG_GetBits(unsigned int bits)
+{
+    u32 ret;
+
+    _ipu_need_bits(bits);
+    ret = s_LocalBits >> ((32 - bits) & 0x1f);
+    s_BitsBuffered -= bits;
+    s_LocalBits = s_LocalBits << (bits & 0x1f);
+    s_Skip += bits;
 
     return ret;
 }
 
-
-unsigned int _MPEG_GetBits(unsigned int bits)
+unsigned int _MPEG_ShowBits(unsigned int bits)
 {
-    return _ipu_get_bits(bits);
-}
-
-unsigned int _ipu_show_bits(unsigned int bits)
-{
-    if (s_BitsBuffered < bits) {
-        _ipu_sync();
-        *R_EE_IPU_CMD  = IPU_COMMAND_FDEC;
-        s_LocalBits    = _ipu_sync_data();
-        s_BitsBuffered = 32;
-    }
+    _ipu_need_bits(bits);
 
     return s_LocalBits >> ((32 - bits) & 0x1f);
 }
 
-unsigned int _MPEG_ShowBits(unsigned int bits)
-{
-    return _ipu_show_bits(bits);
-}
-
-void _ipu_align_bits(void)
+void _MPEG_AlignBits(void)
 {
     _ipu_sync();
-    u32 var3 = -(*R_EE_IPU_BP & 7) & 7;
+    u32 var3 = -((*R_EE_IPU_BP & 0x7f) + s_Skip) & 7;
     if (var3 != 0) {
         _MPEG_GetBits(var3);
     }
 }
 
-void _MPEG_AlignBits(void)
+/* For what accesses the IPU in other ways. */
+static void _ipu_flush(void)
 {
-    _ipu_align_bits();
+    _ipu_sync();
+    if (s_Skip) {
+        _ipu_command(IPU_COMMAND_FDEC);
+        _ipu_sync();
+    }
 }
 
 unsigned int _MPEG_NextStartCode(void)
@@ -546,6 +565,7 @@ void _MPEG_SetDefQM(int arg0)
     const qword_t *q;
     int i;
 
+    _ipu_flush();
     _ipu_suspend();
     *R_EE_IPU_CMD = IPU_COMMAND_BCLR;
     while (*R_EE_IPU_CTRL & IPU_CTRL_BUSY)
@@ -593,16 +613,27 @@ void _MPEG_SetDefQM(int arg0)
 void _MPEG_SetQM(int iqm)
 {
     _ipu_sync();
-    *R_EE_IPU_CMD  = IPU_COMMAND_SETIQ | iqm << 27;
+    _ipu_command(IPU_COMMAND_SETIQ | iqm << 27);
     s_BitsBuffered = 0;
 }
 
 int _MPEG_GetMBAI(void)
 {
     u32 mbai = 0, ret;
+
+    /* PS2-EmotionStream: asking the IPU takes hundreds of cycles, and nearly all
+       codes are short. ISO/IEC 13818-2 table B-1, up to 5 bits. */
+    _ipu_need_bits(5);
+    ret = s_LocalBits >> 27;
+    if (ret >= 2) {
+        int len = ret >= 16 ? 1 : ret >= 8 ? 3 : ret >= 4 ? 4 : 5;
+        _ipu_drop_bits(len);
+        return len == 1 ? 1 : len == 3 ? 5 - (ret >> 2) : len == 4 ? 7 - (ret >> 1) : 9 - ret;
+    }
+
     _ipu_sync();
     while (1) {
-        *R_EE_IPU_CMD = IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBAI;
+        _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBAI);
         ret           = _ipu_sync_data() & 0xffff;
 
         if (ret == 0) {
@@ -631,9 +662,33 @@ int _MPEG_GetMBAI(void)
 
 int _MPEG_GetMBType(void)
 {
+    /* PS2-EmotionStream: tables B-2 and B-3, by the number of leading zeros.
+       The fourth one has one more bit. */
+    static const u8 s_TypeP[6] = {
+        _MPEG_MBT_MOTION_FORWARD | _MPEG_MBT_PATTERN, _MPEG_MBT_PATTERN, _MPEG_MBT_MOTION_FORWARD, 0,
+        _MPEG_MBT_QUANT | _MPEG_MBT_PATTERN, _MPEG_MBT_QUANT | _MPEG_MBT_INTRA};
+    u32 top;
+
+    _ipu_need_bits(6);
+    top = s_LocalBits >> 26;
+    if (s_PCT == _MPEG_PT_P && top) {
+        int zeros = top >= 32 ? 0 : top >= 16 ? 1 : top >= 8 ? 2 : top >= 4 ? 3 : top >= 2 ? 4 : 5;
+
+        if (zeros == 3) {
+            _ipu_drop_bits(5);
+            return top >= 6 ? _MPEG_MBT_INTRA : _MPEG_MBT_QUANT | _MPEG_MBT_MOTION_FORWARD | _MPEG_MBT_PATTERN;
+        }
+        _ipu_drop_bits(zeros + 1);
+        return s_TypeP[zeros];
+    }
+    if (s_PCT == _MPEG_PT_I && top >= 16) {
+        _ipu_drop_bits(top >= 32 ? 1 : 2);
+        return top >= 32 ? _MPEG_MBT_INTRA : _MPEG_MBT_QUANT | _MPEG_MBT_INTRA;
+    }
+
     _ipu_sync();
-    *R_EE_IPU_CMD = IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBTYPE;
-    u32 ret       = _ipu_sync_data();
+    _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBTYPE);
+    u32 ret = _ipu_sync_data();
     if (ret != 0) {
         ret &= 0xffff;
         s_BitsBuffered = 32;
@@ -647,9 +702,34 @@ int _MPEG_GetMotionCode(void)
     short mcode;
     u32 ret;
 
+    /* PS2-EmotionStream: table B-10, up to 8 bits. The last one is the sign. */
+    _ipu_need_bits(8);
+    ret = s_LocalBits >> 24;
+    if (ret >= 128) {
+        _ipu_drop_bits(1);
+        return 0;
+    }
+    if (ret >= 6) {
+        int len, size;
+
+        if (ret >= 16) {
+            len  = ret >= 64 ? 3 : ret >= 32 ? 4 : 5;
+            size = len - 2;
+        } else if (ret >= 12) {
+            len  = 7;
+            size = 4;
+        } else {
+            len  = 8;
+            size = 10 - (ret >> 1);
+        }
+        ret >>= 8 - len;
+        _ipu_drop_bits(len);
+        return ret & 1 ? -size : size;
+    }
+
     _ipu_sync();
-    *R_EE_IPU_CMD = IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MCODE;
-    ret           = _ipu_sync_data();
+    _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MCODE);
+    ret = _ipu_sync_data();
 
     if (ret == 0) {
         return -32768;
@@ -667,7 +747,7 @@ int _MPEG_GetDMVector(void)
     u32 ret;
 
     _ipu_sync();
-    *R_EE_IPU_CMD  = IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_DMV;
+    _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_DMV);
     ret            = _ipu_sync_data() & 0xffff;
     s_BitsBuffered = 32;
     s_LocalBits    = *R_EE_IPU_TOP;
@@ -690,6 +770,7 @@ void _MPEG_SetQSTIVFAS(void)
 
 void _MPEG_SetPCT(unsigned int arg0)
 {
+    s_PCT = arg0;
     _ipu_sync();
     *R_EE_IPU_CTRL = (*R_EE_IPU_CTRL & ~0x07000000) | arg0 << 0x18;
 }
@@ -700,13 +781,19 @@ void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
     *R_EE_D3_QWC  = 0x30;
     *R_EE_D3_CHCR = 0x100;
     _ipu_sync();
-    *R_EE_IPU_CMD = IPU_COMMAND_BDEC | mbi << 27 | dcr << 26 | dt << 25 | qsc << 16;
+    _ipu_command(IPU_COMMAND_BDEC | mbi << 27 | dcr << 26 | dt << 25 | qsc << 16);
+    s_BDECPending = 1;
 }
 
 int _MPEG_WaitBDEC(void)
 {
     int oldintr;
     int lSpins = 0;
+
+    /* PS2-EmotionStream: the bits at hand are still good if there was no block. */
+    if (!s_BDECPending)
+        return !*s_pEOF;
+    s_BDECPending = 0;
 
     while (1) {
         _ipu_sync();

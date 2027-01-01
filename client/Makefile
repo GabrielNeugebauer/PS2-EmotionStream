@@ -8,7 +8,7 @@ IRX = ps2dev9 netman smap freesd audsrv
 OBJ = main ui save net session rx sha256 audio pad video
 
 EE_OBJS = $(OBJ:%=build/%.o) $(IRX:%=build/%_irx.o) $(MPEG_OBJS)
-MPEG_OBJS = build/libmpeg.o build/libmpeg_core.o build/libmpeg_op.o
+MPEG_OBJS = build/libmpeg.o build/libmpeg_op.o
 TEST_OBJS = build/selftest.o build/clip.o build/video.o $(MPEG_OBJS)
 
 EE_CFLAGS = -std=gnu11 -Wextra -Ivendor/libmpeg -Isrc -MMD -MP

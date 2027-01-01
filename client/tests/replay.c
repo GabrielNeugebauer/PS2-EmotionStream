@@ -100,7 +100,8 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 /* How many packets have been sent but not read, as if this was a real network.
    On the console, more than 64 freeze it (see net_listen()). */
 #define BUFFERS 64
-static int s_worst;
+static int s_worst, s_reports;
+static char s_report[108];
 static void check_unread(void)
 {
 	u32 now = plat_ms() - s_stream_start, pos = s_pos, frame, size;
@@ -289,6 +290,10 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		s_inputs++;
 		memcpy(&s_last, buf, sizeof(s_last));
 		break;
+	case PM_REPORT:
+		snprintf(s_report, sizeof(s_report), "%s", ((const struct pm_report *)buf)->text);
+		s_reports++;
+		break;
 	case PM_STOP:
 		check_unread();
 		s_streaming = 0;
@@ -333,6 +338,7 @@ int __wrap_MPEG_DecodeAccessUnit(void *dst)
 int __real_ui_menu(const char *title, const struct ui_item *items, int n, int *sel, const char *hint, int frames);
 int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *sel, const char *hint, int frames)
 {
+	static struct ui_item shown[14];
 	static int round, visits;
 	char text[40];
 	int i, want = UI_BACK;
@@ -353,7 +359,13 @@ int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *s
 	}
 	if (want >= 0)
 		*sel = want;
-	__real_ui_menu(text, items, n, sel, hint, 120);
+	/* and the last thing that was reported to the PC */
+	memcpy(shown, items, (n > 14 ? 14 : n) * sizeof(*items));
+	for (i = 0; i < 3 && i < n; i++) {
+		snprintf(shown[i].label, 37, "%.*s", 36, strlen(s_report) > (size_t)i * 36 ? s_report + i * 36 : "");
+		shown[i].value[0] = 0;
+	}
+	__real_ui_menu(text, shown, n > 14 ? 14 : n, sel, hint, 120);
 	return want;
 }
 

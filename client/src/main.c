@@ -319,6 +319,8 @@ static int update_overlay(u32 started, const char *test)
 	return visible;
 }
 
+static struct rx_slot *s_last; /* the last picture of a stream with a limit */
+
 /* Runs until the stream ends, or for `limit` ms. */
 static void stream(struct result *res, u32 limit, const char *test)
 {
@@ -326,6 +328,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 	u32 started = plat_ms(), last_frame = started;
 
 	memset(res, 0, sizeof(*res));
+	s_last = NULL;
 	s_running = 1;
 	s_quit = s_adjust = s_fit_changed = 0;
 	s_decode_us = 0;
@@ -334,7 +337,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 	threads = spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
 	threads += spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
 
-	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit)) {
+	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit + 200)) {
 		struct rx_slot *slot = rx_take(&s_session.rx);
 		int show, ok;
 		u32 t;
@@ -356,7 +359,10 @@ static void stream(struct result *res, u32 limit, const char *test)
 		/* When behind, skip showing frames to catch up. */
 		show = rx_ready(&s_session.rx) < 2;
 		ok = video_decode(slot->data, slot->size, show);
-		rx_release(slot);
+		if (ok && limit && plat_ms() - started >= limit)
+			s_last = slot; /* keep it, see decode_alone() */
+		else
+			rx_release(slot);
 		need_key = !ok;
 		if (!ok) {
 			rx_lost_reference(&s_session.rx);
@@ -379,6 +385,8 @@ static void stream(struct result *res, u32 limit, const char *test)
 		video_set_fit(&s_cfg.fit, s_session.aspect);
 		if (show)
 			video_present(1, overlay);
+		if (s_last)
+			break;
 	}
 	res->ms = plat_ms() - started;
 	res->lost = s_session.rx.lost;
@@ -524,8 +532,29 @@ static void stream_settings(struct stream_config *cfg, int app, int size, int fp
 static struct step {
 	int size, fps, kbps, ok;
 	u32 us, lost, frames;
+	char details[108];
 } s_steps[8];
 static int s_nsteps;
+
+/* Decodes the last picture again and again while nothing arrives. The difference
+   is what the network takes from the decoder. Call it after the PC has stopped. */
+static void decode_alone(struct result *res)
+{
+	int i;
+
+	memset(res, 0, sizeof(*res));
+	if (!s_last)
+		return;
+	DelayThread(100000); /* for what is still on its way */
+	for (i = 0; i < 8 && video_decode(s_last->data, s_last->size, 1); i++) {
+		const MPEGTimes *m = MPEG_LastTimes();
+		res->shown++;
+		res->decode += m->m_Total;
+		res->wait += m->m_Wait;
+		res->motion += m->m_Motion;
+		res->color += m->m_Color;
+	}
+}
 
 /* Streams the test picture for a moment. Returns whether this is good enough to
    play with, or -1 if it did not work out. `challenge` is used up and renewed. */
@@ -533,7 +562,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 {
 	struct step *t = &s_steps[s_nsteps];
 	struct stream_config cfg;
-	struct result res;
+	struct result res, alone;
 	char text[108];
 	u32 wanted;
 	int r;
@@ -565,17 +594,40 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	wanted = cfg.fps * (res.ms - 700) / 1000;
 	t->ok = res.shown > wanted * 9 / 10 && t->us * cfg.fps < 850000 && t->lost < 3;
 
-	snprintf(text, sizeof(text), "%dx%d@%d %dk: %lu.%lu ms (ipu %lu cpu %lu csc %lu) max %lu, %lu/%lu, lost %lu: %s",
+	snprintf(text, sizeof(text), "%dx%d@%d %dk: %lu.%lu ms, max %lu, %lu/%lu, lost %lu: %s",
 		 cfg.width, cfg.height, cfg.fps, cfg.kbps, UL(t->us / 1000), UL(t->us / 100 % 10),
-		 UL(average_us(res.wait, res.shown)), UL(average_us(res.motion, res.shown)), UL(average_us(res.color, res.shown)),
 		 UL(res.worst), UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
 	session_report(&s_session, text);
 	session_stop(&s_session);
 	if (s_quit)
 		return -1;
+	decode_alone(&alone);
+	snprintf(t->details, sizeof(t->details), "%dx%d without network: %lu us (wait %lu cpu %lu csc %lu rest %lu)",
+		 cfg.width, cfg.height, UL(average_us(alone.decode, alone.shown)), UL(average_us(alone.wait, alone.shown)),
+		 UL(average_us(alone.motion, alone.shown)), UL(average_us(alone.color, alone.shown)),
+		 UL(average_us(alone.decode - alone.wait - alone.motion - alone.color, alone.shown)));
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
 	return r == SESSION_OK ? t->ok : -1;
+}
+
+/* A report needs a stream, and the details are only known when it is over. So
+   they all go along with another, very short one. */
+static int send_details(u32 ip, struct pm_challenge *challenge)
+{
+	struct stream_config cfg;
+	int i;
+
+	stream_settings(&cfg, 0, 0, frame_rate(1));
+	cfg.kbps = auto_kbps(0, cfg.fps);
+	cfg.audio = 0;
+	cfg.flags |= PM_START_TEST;
+	if (session_start(&s_session, s_sock, ip, s_cfg.key, challenge, &cfg, s_rx_memory, ui_busy, "Finishing") == SESSION_OK) {
+		for (i = 0; i < s_nsteps; i++)
+			session_report(&s_session, s_steps[i].details);
+		session_stop(&s_session);
+	}
+	return session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finishing") == SESSION_OK;
 }
 
 /* Finds the largest size above `known` that works, by halving the range.
@@ -597,10 +649,10 @@ static int search(u32 ip, struct pm_challenge *challenge, int slow, int known)
 }
 
 /* Measures what console and network can do, and sets everything accordingly.
-   Returns 0 if nothing was changed. `challenge` stays usable if it returns 1. */
+   Returns whether `challenge` can still be used. */
 static int speed_test(u32 ip, struct pm_challenge *challenge)
 {
-	int fast, slow, i;
+	int fast, slow, i, usable;
 
 	s_nsteps = 0;
 	fast = search(ip, challenge, 0, -1);
@@ -615,6 +667,7 @@ static int speed_test(u32 ip, struct pm_challenge *challenge)
 	s_cfg.best_slow = slow < 0 ? 1 : slow + 1;
 	s_cfg.slow = fast < SAFE_SIZE; /* smooth, unless it would be very coarse */
 	s_cfg.size = s_cfg.kbps = 0;
+	usable = send_details(ip, challenge);
 
 	pad_pressed();
 	do {
@@ -637,7 +690,7 @@ static int speed_test(u32 ip, struct pm_challenge *challenge)
 		WaitSema(video_vsync_sema);
 	} while (!(pad_pressed() & (PAD_CROSS | PAD_CIRCLE)));
 	save();
-	return 1;
+	return usable;
 }
 
 static void connect_to(u32 ip)

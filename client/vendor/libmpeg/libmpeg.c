@@ -22,6 +22,10 @@
 #include "ee_regs.h"
 #include "libmpeg_internal.h"
 
+/* PS2-EmotionStream: as one unit, so that the small functions which read the
+   bitstream are not called but built into the macroblock loop. */
+#include "libmpeg_core.c"
+
 static _MPEGContext s_MPEG12Ctx;
 static s64 *s_pCurPTS;
 
