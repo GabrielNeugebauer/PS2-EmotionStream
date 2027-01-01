@@ -36,7 +36,7 @@ int video_refresh(void); /* of the current mode, in Hz */
 int video_fits(int w, int h); /* can pictures of this size be shown? */
 
 /* Decode one complete MPEG-2 frame. `data` must be 64-byte aligned.
-   With show = 0 it only updates the reference frame, which is quicker.
+   With show = 0 it only serves as a reference for the next ones.
    Pictures too large to show are decoded all the same. */
 int video_decode(const u8 *data, u32 size, int show);
 
@@ -49,7 +49,8 @@ void video_set_ui(const u8 *canvas);
 
 /* In cpu_ticks(). */
 struct video_timing {
-	u32 done;   /* when the screen was ready */
+	u32 done;   /* when the screen is ready; this may be a little later than now */
+	u32 draw;   /* how long the GS takes, which is not the time of the CPU */
 	u32 waited; /* how much of the time went by because the last one was not visible yet */
 	u32 vsync;  /* the vertical blank before the one that will show it */
 };

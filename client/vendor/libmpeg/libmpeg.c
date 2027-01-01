@@ -142,7 +142,12 @@ const MPEGTimes *MPEG_LastTimes(void)
     return &s_Times;
 }
 
-int MPEG_DecodeAccessUnit(void *apData)
+const void *MPEG_Frame(int afNext)
+{
+    return afNext ? s_MPEG12Ctx.m_pFwdFrame : s_MPEG12Ctx.m_pBckFrame;
+}
+
+int MPEG_DecodeAccessUnit(void)
 {
     int lOK;
     u32 lStart = _cycles();
@@ -167,12 +172,6 @@ int MPEG_DecodeAccessUnit(void *apData)
     _mpeg12_picture_data();
     lOK = !s_MPEG12Ctx.m_SI.m_fEOF;
 
-    if (apData) {
-        u32 lCSC = _cycles();
-        _MPEG_ResetInput();
-        _MPEG_CSCImage(s_MPEG12Ctx.m_pBckFrame, apData, s_MPEG12Ctx.m_MBCount);
-        s_Times.m_Color = _cycles() - lCSC;
-    }
     s_Times.m_Total = _cycles() - lStart;
     return lOK;
 }

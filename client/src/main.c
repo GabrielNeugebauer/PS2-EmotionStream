@@ -291,7 +291,7 @@ static u32 s_screen_us, s_input_ms;
 
 struct result {
 	u32 ms, frames, shown, lost, bytes;
-	u64 decode, wait, motion, color; /* sums over shown frames, in cycles */
+	u64 decode, wait, motion, draw; /* sums over shown frames, in cycles */
 	u32 worst;
 	u64 screen_us, input_ms; /* see measure_delay() */
 	u32 delays, inputs;
@@ -460,7 +460,6 @@ static void stream(struct result *res, u32 limit, const char *test)
 			res->decode += m->m_Total;
 			res->wait += m->m_Wait;
 			res->motion += m->m_Motion;
-			res->color += m->m_Color;
 			if (t > res->worst)
 				res->worst = t;
 		}
@@ -470,6 +469,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 			struct video_timing timing;
 
 			video_present(1, overlay, &timing);
+			res->draw += timing.draw;
 			late = measure_delay(res, &timing, begun, ready, input);
 		}
 		if (s_last)
@@ -513,6 +513,7 @@ static const struct {
 } s_sizes[] = {{512, 288}, {640, 368}, {704, 400}, {768, 432}, {848, 480}, {960, 544}};
 #define NSIZES (int)(sizeof(s_sizes) / sizeof(s_sizes[0]))
 #define SAFE_SIZE 1 /* until the speed test has run */
+#define SD_SIZE 4
 
 static int fits(int size)
 {
@@ -524,11 +525,20 @@ static int frame_rate(int slow)
 	return slow ? video_refresh() / 2 : video_refresh();
 }
 
+/* What the speed test found, or less: more than the 704x480 of the standard signal
+   does not look better there, as the bits have to do for more pixels. */
+static int automatic_size(int slow)
+{
+	int best = slow ? s_cfg.best_slow : s_cfg.best_fast;
+
+	best = best ? best - 1 : SAFE_SIZE;
+	return s_cfg.screen != VIDEO_1080I && best > SD_SIZE ? SD_SIZE : best;
+}
+
 /* The size to use, as an index. */
 static int current_size(void)
 {
-	int best = s_cfg.slow ? s_cfg.best_slow : s_cfg.best_fast;
-	int size = s_cfg.size ? s_cfg.size - 1 : best ? best - 1 : SAFE_SIZE;
+	int size = s_cfg.size ? s_cfg.size - 1 : automatic_size(s_cfg.slow);
 
 	while (size && !fits(size)) /* chosen with another screen mode */
 		size--;
@@ -647,7 +657,6 @@ static void decode_alone(struct result *res)
 		res->decode += m->m_Total;
 		res->wait += m->m_Wait;
 		res->motion += m->m_Motion;
-		res->color += m->m_Color;
 	}
 }
 
@@ -697,12 +706,11 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	if (s_quit)
 		return -1;
 	decode_alone(&alone);
-	/* wait, motion, color and the rest of `alone` */
-	snprintf(t->details, sizeof(t->details), "%dx%d@%d: %lu us, alone %lu (%lu %lu %lu %lu), %lu/%lu, lost %lu: %s",
+	/* in brackets: wait, motion and the rest of `alone`; then the time of the GS */
+	snprintf(t->details, sizeof(t->details), "%dx%d@%d: %lu us, alone %lu (%lu %lu %lu), GS %lu, %lu/%lu, lost %lu: %s",
 		 cfg.width, cfg.height, cfg.fps, UL(t->us), UL(average_us(alone.decode, alone.shown)),
 		 UL(average_us(alone.wait, alone.shown)), UL(average_us(alone.motion, alone.shown)),
-		 UL(average_us(alone.color, alone.shown)),
-		 UL(average_us(alone.decode - alone.wait - alone.motion - alone.color, alone.shown)),
+		 UL(average_us(alone.decode - alone.wait - alone.motion, alone.shown)), UL(average_us(res.draw, res.shown)),
 		 UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
@@ -777,9 +785,9 @@ static int speed_test(u32 ip, struct pm_challenge *challenge)
 				t->ok ? "good" : t->lost > 2 || !t->frames ? "network" : "slow");
 		}
 		for (i = 0; i < 2; i++) {
-			int best = i ? slow : fast;
+			int best = i ? slow : fast, size = automatic_size(i);
 			ui_text(0, 8 + i, i == s_cfg.slow ? COL_TITLE : COL_TEXT, "%d fps: %dx%d%s", frame_rate(i),
-				s_sizes[best < 0 ? 0 : best].w, s_sizes[best < 0 ? 0 : best].h,
+				s_sizes[size].w, s_sizes[size].h,
 				best < 0 ? " (not smooth)" : i == s_cfg.slow ? "  <- in use" : "");
 		}
 		ui_text(0, 11, COL_DIM, "Settings > Frame rate switches");

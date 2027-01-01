@@ -89,8 +89,8 @@ smoothly: one for 60 fps and one for 30 fps. "Frame rate" in Settings switches
 between the two. 60 is the most any setting gives, because the TV signal has no
 more. Run "Find the best picture" in the list of games again after changing the
 network or the signal. Resolution and bit rate can also be set by hand, up to
-960x544 (640x368 to 768x432 with the standard signal), which is what
-fits into the PS2's video memory.
+960x544. With the standard signal, 848x480 is the largest that is chosen
+automatically, as the TV does not show more than that.
 
 **Fitting the TV.** During a stream, press Select + L1 + R1 + Triangle. The
 D-pad changes the size, R1 or R2 with the D-pad moves the picture, Square

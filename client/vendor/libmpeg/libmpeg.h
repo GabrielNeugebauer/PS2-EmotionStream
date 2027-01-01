@@ -69,18 +69,19 @@ extern void MPEG_Destroy    ( void );
 extern void MPEG_BeginAccessUnit(void);
 
 /** Decode the queued access unit.
- * @param dst RGBA output in 16x16 blocks, or NULL to skip colour conversion.
  * @return 1 on success, 0 if the unit was damaged or not decodable. */
-extern int MPEG_DecodeAccessUnit(void *dst);
+extern int MPEG_DecodeAccessUnit(void);
 
-/** Output RGBA5551 with dithering instead of RGBA32. */
-extern void MPEG_SetOutput16(int enable);
+/** The picture that was decoded last, or with next = 1 the one that the next
+ * picture will overwrite. Macroblocks from left to right and top to bottom, 384
+ * bytes each: 16x16 Y, 8x8 Cb, 8x8 Cr. Not in the data cache. */
+extern const void *MPEG_Frame(int next);
 
 /** CPU cycles spent on the last access unit. m_Wait is time the CPU had nothing
  * to do because the IPU was still busy, m_Motion is motion compensation on the
- * CPU, m_Color is colour conversion on the IPU. The rest of m_Total is parsing. */
+ * CPU. The rest of m_Total is parsing. */
 typedef struct {
-	u32 m_Total, m_Wait, m_Motion, m_Color;
+	u32 m_Total, m_Wait, m_Motion;
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
 

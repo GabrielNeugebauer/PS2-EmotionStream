@@ -7,20 +7,21 @@
 #include <timer.h>
 
 #include "../src/video.h"
+#include "libmpeg.h"
 
 extern unsigned char clip[];
 extern unsigned int size_clip;
 
 /* Checksum of everything decoded, to compare versions of the decoder. */
 static u32 s_sum;
-int __real_MPEG_DecodeAccessUnit(void *dst);
-int __wrap_MPEG_DecodeAccessUnit(void *dst)
+int __real_MPEG_DecodeAccessUnit(void);
+int __wrap_MPEG_DecodeAccessUnit(void)
 {
-	int ok = __real_MPEG_DecodeAccessUnit(dst);
-	const u32 *p = (const u32 *)((u32)dst | 0x20000000); /* uncached */
+	int ok = __real_MPEG_DecodeAccessUnit();
+	const u32 *p = (const u32 *)((u32)MPEG_Frame(0) | 0x20000000); /* uncached */
 	u32 i;
 
-	for (i = 0; i < 640 * 448; i++)
+	for (i = 0; i < 640 * 448 * 3 / 8; i++)
 		s_sum = (s_sum << 5 | s_sum >> 27) ^ p[i];
 	return ok;
 }

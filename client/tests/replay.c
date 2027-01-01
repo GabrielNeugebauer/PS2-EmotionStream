@@ -347,13 +347,13 @@ int __wrap_getsockname(int s, struct sockaddr *a, socklen_t *l)
 /* The emulator decodes far quicker than the console. Take the time the real one
    might need, so that some sizes are too much for it. */
 #ifndef US_PER_BLOCK
-#define US_PER_BLOCK 9
+#define US_PER_BLOCK 6
 #endif
-int __real_MPEG_DecodeAccessUnit(void *dst);
-int __wrap_MPEG_DecodeAccessUnit(void *dst)
+int __real_MPEG_DecodeAccessUnit(void);
+int __wrap_MPEG_DecodeAccessUnit(void)
 {
 	u32 start = cpu_ticks(), w, h;
-	int ok = __real_MPEG_DecodeAccessUnit(dst);
+	int ok = __real_MPEG_DecodeAccessUnit();
 
 	memcpy(&w, s_clip - 16, 4);
 	memcpy(&h, s_clip - 12, 4);
