@@ -1,0 +1,383 @@
+#include "session.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _EE
+#include <ps2ip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+
+#include "sha256.h"
+
+#define MAX_BURST 32 /* packets handled per session_pump() call */
+
+static void header(struct pm_header *h, int type)
+{
+	h->magic[0] = 'P';
+	h->magic[1] = 'M';
+	h->version = PM_VERSION;
+	h->type = type;
+}
+
+static void send_to(int sock, uint32_t ip, const void *msg, int len)
+{
+	struct sockaddr_in to;
+
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(PM_PORT);
+	to.sin_addr.s_addr = ip;
+	sendto(sock, msg, len, 0, (struct sockaddr *)&to, sizeof(to));
+}
+
+/* Returns the length of a valid message, 0 for one to ignore, -1 for none. */
+static int receive(int sock, void *buf, int size, uint32_t *from_ip, int wait_ms)
+{
+	struct sockaddr_in from;
+	socklen_t fromlen = sizeof(from);
+	struct pm_header *h = buf;
+	int n = recvfrom(sock, buf, size, MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
+
+	if (n < 0 && wait_ms > 0) {
+		struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
+		fd_set fds;
+
+		FD_ZERO(&fds);
+		FD_SET(sock, &fds);
+		if (select(sock + 1, &fds, NULL, NULL, &tv) <= 0)
+			return -1;
+		fromlen = sizeof(from);
+		n = recvfrom(sock, buf, size, MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
+	}
+	if (n < 0)
+		return -1;
+	if (n < (int)sizeof(*h) || h->magic[0] != 'P' || h->magic[1] != 'M' ||
+	    h->version != PM_VERSION || from.sin_port != htons(PM_PORT))
+		return 0;
+	*from_ip = from.sin_addr.s_addr;
+	return n;
+}
+
+int session_socket(void)
+{
+	int yes = 1;
+	int sock = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (sock >= 0)
+		setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+	return sock;
+}
+
+int session_discover(int sock, struct host *hosts, int max, uint32_t ms)
+{
+	union { struct pm_announce a; uint8_t raw[PM_MAX_PACKET]; } buf;
+	struct pm_header ask;
+	uint32_t start = plat_ms(), asked = 0, ip;
+	int count = 0, i;
+
+	header(&ask, PM_DISCOVER);
+	while (plat_ms() - start < ms) {
+		if (!asked || plat_ms() - asked > 400) {
+			asked = plat_ms() | 1;
+			send_to(sock, 0xffffffff, &ask, sizeof(ask));
+		}
+		if (receive(sock, &buf, sizeof(buf), &ip, 50) < (int)sizeof(buf.a) || buf.a.h.type != PM_ANNOUNCE)
+			continue;
+		for (i = 0; i < count && hosts[i].ip != ip; i++)
+			;
+		if (i < count || count == max)
+			continue;
+		hosts[count].ip = ip;
+		memcpy(hosts[count].name, buf.a.name, PM_NAME_LEN);
+		hosts[count].name[PM_NAME_LEN - 1] = 0;
+		count++;
+	}
+	return count;
+}
+
+uint32_t session_pin(const uint8_t key[16])
+{
+	struct sha256 s;
+	uint8_t d[32];
+
+	sha256_init(&s);
+	sha256_add(&s, "pin", 3);
+	sha256_add(&s, key, 16);
+	sha256_end(&s, d);
+	return (d[0] | d[1] << 8 | d[2] << 16 | (uint32_t)d[3] << 24) % 1000000;
+}
+
+static void client_id(const uint8_t key[16], uint8_t id[8])
+{
+	struct sha256 s;
+	uint8_t d[32];
+
+	sha256_init(&s);
+	sha256_add(&s, key, 16);
+	sha256_end(&s, d);
+	memcpy(id, d, 8);
+}
+
+int session_pair(int sock, uint32_t ip, const uint8_t key[16], const char *name, wait_fn wait, void *arg)
+{
+	union { struct pm_pair_result r; uint8_t raw[PM_MAX_PACKET]; } buf;
+	struct pm_pair msg;
+	uint32_t sent = 0, heard = plat_ms(), from;
+
+	memset(&msg, 0, sizeof(msg));
+	header(&msg.h, PM_PAIR);
+	memcpy(msg.key, key, 16);
+	snprintf(msg.name, sizeof(msg.name), "%s", name);
+	for (;;) {
+		if (wait && wait(arg))
+			return SESSION_CANCELLED;
+		if (plat_ms() - heard > 5000)
+			return SESSION_TIMEOUT;
+		if (!sent || plat_ms() - sent > 500) {
+			sent = plat_ms() | 1;
+			send_to(sock, ip, &msg, sizeof(msg));
+		}
+		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.r) || from != ip ||
+		    buf.r.h.type != PM_PAIR_RESULT)
+			continue;
+		heard = plat_ms();
+		if (buf.r.status == PM_PAIR_OK)
+			return SESSION_OK;
+		if (buf.r.status == PM_PAIR_DENIED)
+			return SESSION_FAILED;
+	}
+}
+
+int session_hello(int sock, uint32_t ip, const uint8_t key[16], struct pm_challenge *reply, wait_fn wait, void *arg)
+{
+	union { struct pm_challenge c; uint8_t raw[PM_MAX_PACKET]; } buf;
+	struct pm_hello msg;
+	uint32_t start = plat_ms(), sent = 0, from;
+
+	header(&msg.h, PM_HELLO);
+	client_id(key, msg.client_id);
+	plat_random(msg.client_nonce, sizeof(msg.client_nonce));
+	while (plat_ms() - start < 3000) {
+		if (wait && wait(arg))
+			return SESSION_CANCELLED;
+		if (!sent || plat_ms() - sent > 300) {
+			sent = plat_ms() | 1;
+			send_to(sock, ip, &msg, sizeof(msg));
+		}
+		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.c) || from != ip ||
+		    buf.c.h.type != PM_CHALLENGE || memcmp(buf.c.client_nonce, msg.client_nonce, 16))
+			continue;
+		*reply = buf.c;
+		if (reply->napps > PM_MAX_APPS)
+			reply->napps = PM_MAX_APPS;
+		return reply->status;
+	}
+	return SESSION_TIMEOUT;
+}
+
+int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16],
+		  const struct pm_challenge *challenge, const struct stream_config *cfg,
+		  uint8_t *rx_memory, wait_fn wait, void *arg)
+{
+	union { struct pm_started r; uint8_t raw[PM_MAX_PACKET]; } buf;
+	struct pm_start msg;
+	uint8_t mac[32];
+	uint32_t start = plat_ms(), sent = 0, from;
+
+	memset(&msg, 0, sizeof(msg));
+	header(&msg.h, PM_START);
+	client_id(key, msg.client_id);
+	memcpy(msg.client_nonce, challenge->client_nonce, 16);
+	msg.width = cfg->width;
+	msg.height = cfg->height;
+	msg.kbps = cfg->kbps;
+	msg.fps = cfg->fps;
+	msg.app = cfg->app;
+	msg.audio = cfg->audio;
+	msg.wide = cfg->wide;
+	msg.flags = cfg->flags;
+	hmac_sha256(key, 16, challenge->host_nonce, 16, &msg, sizeof(msg) - sizeof(msg.mac), mac);
+	memcpy(msg.mac, mac, sizeof(msg.mac));
+
+	/* The host may put up a screen-sharing prompt, so be patient. */
+	while (plat_ms() - start < 60000) {
+		if (wait && wait(arg))
+			return SESSION_CANCELLED;
+		if (!sent || plat_ms() - sent > 500) {
+			sent = plat_ms() | 1;
+			send_to(sock, ip, &msg, sizeof(msg));
+		}
+		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.r) || from != ip ||
+		    buf.r.h.type != PM_STARTED || memcmp(buf.r.client_nonce, msg.client_nonce, 16))
+			continue;
+		if (buf.r.status != PM_OK)
+			return buf.r.status;
+
+		memset(s, 0, sizeof(*s));
+		s->sock = sock;
+		s->ip = ip;
+		s->id = buf.r.session;
+		s->last_packet_ms = plat_ms();
+		hmac_sha256(key, 16, challenge->host_nonce, 16, msg.client_nonce, 16, s->key);
+		rx_init(&s->rx, rx_memory);
+		return SESSION_OK;
+	}
+	return SESSION_TIMEOUT;
+}
+
+/* Adler-32, as in zlib. */
+static uint32_t adler32(uint32_t sum, const uint8_t *p, uint32_t len)
+{
+	uint32_t a = sum & 0xffff, b = sum >> 16;
+
+	while (len) {
+		uint32_t n = len > 5552 ? 5552 : len; /* no overflow before the modulo */
+		len -= n;
+		for (; n >= 8; n -= 8, p += 8) {
+			a += p[0]; b += a;
+			a += p[1]; b += a;
+			a += p[2]; b += a;
+			a += p[3]; b += a;
+			a += p[4]; b += a;
+			a += p[5]; b += a;
+			a += p[6]; b += a;
+			a += p[7]; b += a;
+		}
+		while (n--) {
+			a += *p++;
+			b += a;
+		}
+		a %= 65521;
+		b %= 65521;
+	}
+	return b << 16 | a;
+}
+
+/* Sign and send a message whose last PM_MAC_LEN bytes are the MAC. */
+static void send_signed(struct session *s, void *msg, int len)
+{
+	uint8_t mac[32];
+
+	hmac_sha256(s->key, 32, msg, len - PM_MAC_LEN, NULL, 0, mac);
+	memcpy((uint8_t *)msg + len - PM_MAC_LEN, mac, PM_MAC_LEN);
+	send_to(s->sock, s->ip, msg, len);
+}
+
+static int handle(struct session *s, const uint8_t *buf, int n)
+{
+	const struct pm_header *h = (const void *)buf;
+
+	if (h->type == PM_VIDEO && n > (int)sizeof(struct pm_video)) {
+		const struct pm_video *v = (const void *)buf;
+		uint32_t len = n - sizeof(*v);
+
+		if (v->session != s->id ||
+		    adler32(adler32(1, buf, sizeof(*v) - 4), buf + sizeof(*v), len) != v->sum)
+			return 0;
+		memcpy((void *)s->rumble, v->rumble, 4);
+		s->aspect = v->aspect;
+		return rx_video(&s->rx, v, buf + sizeof(*v), len, plat_ms());
+	}
+	if (h->type == PM_AUDIO && n > (int)sizeof(struct pm_audio)) {
+		const struct pm_audio *a = (const void *)buf;
+
+		if (a->session != s->id || (int32_t)(a->seq - s->audio_seq) < 0 ||
+		    adler32(adler32(1, buf, sizeof(*a) - 4), buf + sizeof(*a), n - sizeof(*a)) != a->sum)
+			return 0;
+		s->audio_seq = a->seq + 1;
+		plat_audio(buf + sizeof(*a), n - sizeof(*a));
+		return 0;
+	}
+	if (h->type == PM_STATUS && n >= (int)sizeof(struct pm_status)) {
+		const struct pm_status *t = (const void *)buf;
+
+		if (t->session == s->id && (int32_t)(t->seq - s->status.seq) > 0 &&
+		    s->input_seq - t->seq < 64) {
+			s->status = *t;
+			s->status_ms = plat_ms() | 1;
+			s->rtt_ms = plat_ms() - s->input_ms[t->seq % 64];
+		}
+		return 0;
+	}
+	if (h->type == PM_END && n >= (int)sizeof(struct pm_end) && ((const struct pm_end *)buf)->session == s->id)
+		s->ended = 1;
+	return 0;
+}
+
+int session_pump(struct session *s, int wait_ms)
+{
+	static uint8_t buf[PM_MAX_PACKET + 16] __attribute__((aligned(64)));
+	struct pm_nack nack;
+	uint32_t from;
+	int i, n, ready = 0;
+
+	for (i = 0; i < MAX_BURST; i++) {
+		n = receive(s->sock, buf, sizeof(buf), &from, i ? 0 : wait_ms);
+		if (n < 0)
+			break;
+		if (!n || from != s->ip)
+			continue;
+		s->last_packet_ms = plat_ms();
+		s->packets++;
+		s->bytes += n;
+		ready += handle(s, buf, n);
+	}
+	if (rx_poll(&s->rx, &nack, plat_ms())) {
+		header(&nack.h, PM_NACK);
+		nack.session = s->id;
+		nack.seq = ++s->nack_seq;
+		memset(nack.reserved, 0, sizeof(nack.reserved));
+		send_signed(s, &nack, sizeof(nack));
+	}
+	return ready;
+}
+
+void session_input(struct session *s, const struct pm_pad pad[2], uint32_t decode_us)
+{
+	struct pm_input msg;
+
+	header(&msg.h, PM_INPUT);
+	msg.session = s->id;
+	msg.seq = ++s->input_seq;
+	memcpy(msg.pad, pad, sizeof(msg.pad));
+	s->input_ms[msg.seq % 64] = plat_ms();
+	msg.decode_us = decode_us;
+	msg.frames_lost = s->rx.lost;
+	send_signed(s, &msg, sizeof(msg));
+}
+
+void session_report(struct session *s, const char *text)
+{
+	static uint32_t seq;
+	struct pm_report msg;
+	int i;
+
+	memset(&msg, 0, sizeof(msg));
+	header(&msg.h, PM_REPORT);
+	msg.session = s->id;
+	msg.seq = ++seq;
+	snprintf(msg.text, sizeof(msg.text), "%s", text);
+	for (i = 0; i < 3; i++)
+		send_signed(s, &msg, sizeof(msg));
+}
+
+void session_stop(struct session *s)
+{
+	struct pm_stop msg;
+	int i;
+
+	/* Repeated because it is not acknowledged; the host also times out. */
+	for (i = 0; i < 3; i++) {
+		header(&msg.h, PM_STOP);
+		msg.session = s->id;
+		msg.seq = ++s->input_seq;
+		send_signed(s, &msg, sizeof(msg));
+	}
+}

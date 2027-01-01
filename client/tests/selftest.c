@@ -1,0 +1,81 @@
+/* Decodes a clip that is built into the ELF. No network or controller needed. */
+#include <kernel.h>
+#include <malloc.h>
+#include <sifrpc.h>
+#include <stdio.h>
+#include <string.h>
+#include <timer.h>
+
+#include "../src/video.h"
+
+extern unsigned char clip[];
+extern unsigned int size_clip;
+
+/* Checksum of everything decoded, to compare versions of the decoder. */
+static u32 s_sum;
+int __real_MPEG_DecodeAccessUnit(void *dst);
+int __wrap_MPEG_DecodeAccessUnit(void *dst)
+{
+	int ok = __real_MPEG_DecodeAccessUnit(dst);
+	const u32 *p = (const u32 *)((u32)dst | 0x20000000); /* uncached */
+	u32 i;
+
+	for (i = 0; i < 640 * 448; i++)
+		s_sum = (s_sum << 5 | s_sum >> 27) ^ p[i];
+	return ok;
+}
+
+/* One line of text over the picture. */
+static void show(const char *s)
+{
+	extern const u8 msx[];
+	static u8 canvas[UI_W * UI_H];
+	int x, i, j;
+
+	memset(canvas, COL_NONE, sizeof(canvas));
+	memset(canvas + UI_W * 8, COL_BACK, UI_W * 12);
+	for (x = 8; *s; s++, x += 8)
+		for (j = 0; j < 8; j++)
+			for (i = 0; i < 8; i++)
+				if (msx[(u8)*s * 8 + j] & (0x80 >> i))
+					canvas[(10 + j) * UI_W + x + i] = COL_TEXT;
+	video_set_ui(canvas);
+}
+
+int main(void)
+{
+	char text[64];
+	/* clip: repeated { u32 size, frame bytes } */
+	static u8 au[256 * 1024] __attribute__((aligned(64)));
+	u32 pos, n, bad = 0, passes = 0;
+
+	sceSifInitRpc(0);
+	ChangeThreadPriority(GetThreadId(), 0x60);
+	printf("SELFTEST start, clip %u bytes\n", size_clip);
+	if (video_init() < 0) {
+		printf("SELFTEST FAIL video_init\n");
+		SleepThread();
+	}
+	for (;;) {
+		u64 busy = 0;
+
+		s_sum = 0;
+		for (pos = 0, n = 0; pos + 4 <= size_clip; n++) {
+			u32 size, t0;
+			memcpy(&size, clip + pos, 4);
+			memcpy(au, clip + pos + 4, size);
+			pos += 4 + size;
+			t0 = cpu_ticks();
+			if (!video_decode(au, size, 1)) {
+				printf("SELFTEST bad frame %u\n", n);
+				bad++;
+			}
+			busy += (u32)(cpu_ticks() - t0);
+			video_present(1, passes > 0);
+		}
+		passes++;
+		snprintf(text, sizeof(text), "%u+%u %uus sum %08x", n, bad, (u32)(busy / n / 295), s_sum);
+		printf("SELFTEST pass %u: %s\n", passes, text);
+		show(text);
+	}
+}

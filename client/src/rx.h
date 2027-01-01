@@ -1,0 +1,51 @@
+/* Reassembles video frames from fragments and works out what to ask for again.
+   The network thread calls rx_video/rx_poll; the decoder takes finished frames
+   with rx_take/rx_release. Frames come out strictly in order, and never after a
+   gap unless the next one is a keyframe. */
+#ifndef PM_RX_H
+#define PM_RX_H
+
+#include "proto.h"
+
+#define RX_SLOTS 6
+#define RX_FRAME_MAX (PM_MAX_FRAGS * PM_VIDEO_PAYLOAD)
+#define RX_SLOT_BYTES (RX_FRAME_MAX + 64) /* room for alignment padding */
+
+struct rx_slot {
+	volatile int state;
+	uint32_t frame;
+	uint32_t size;
+	uint16_t nfrags, got, highest;
+	uint8_t key;
+	uint32_t last_ms, nack_ms;
+	uint32_t have[PM_MAX_FRAGS / 32];
+	uint8_t *data;
+};
+
+struct rx {
+	struct rx_slot slot[RX_SLOTS];
+	uint32_t next;     /* next frame to hand to the decoder */
+	uint32_t newest;   /* newest frame seen */
+	uint32_t idr_ms;   /* when a keyframe was last asked for */
+	uint32_t stall_ms; /* since when `next` has been holding others up */
+	int stalled;
+	volatile int need_idr;
+	volatile uint32_t lost; /* frames given up on */
+};
+
+/* `memory` is RX_SLOTS * RX_SLOT_BYTES, 64-byte aligned. */
+void rx_init(struct rx *rx, uint8_t *memory);
+
+/* Returns how many frames became ready for the decoder. */
+int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, uint32_t len, uint32_t now);
+
+/* Returns 1 if frame, flags and missing in `n` were filled in and should be sent. */
+int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now);
+
+/* Decoder side. */
+struct rx_slot *rx_take(struct rx *rx);
+void rx_release(struct rx_slot *slot);
+int rx_ready(const struct rx *rx);
+void rx_lost_reference(struct rx *rx);
+
+#endif

@@ -1,0 +1,6 @@
+/.toolchain/
+/client/build/
+*.elf
+__pycache__/
+/host-windows/build/
+/host-windows/*.exe

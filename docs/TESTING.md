@@ -1,0 +1,39 @@
+# Testing
+
+| Test | What it covers | How to run |
+|---|---|---|
+| `tests/test_stream.py` | Host and the client's network code: pairing, frame rate, sound, recovery from 1, 5 and 40 % packet loss | `python3 tests/test_stream.py` (needs gcc) |
+| `tests/test_input.py` | Virtual controller and rumble, through the kernel | `python3 tests/test_input.py` |
+| `selftest.elf` | IPU decoding and display on the PS2 | `make -C client selftest.elf CLIP=clip.bin` |
+| `replay.elf` | The whole application against a fake host inside the ELF: menus, pairing, threads, retransmission, statistics | `make -C client replay.elf CLIP=clip.bin` |
+
+`tests/make_clip.py video.m2v clip.bin` makes the clip. The video must be
+MPEG-2, 640x448 or smaller, with sides divisible by 16 and no B-frames:
+
+    ffmpeg -i in.mp4 -vf scale=640:448 -t 2 -pix_fmt yuv420p -c:v mpeg2video -bf 0 -b:v 6M video.m2v
+
+For `replay.elf`, the clip has to start with its only keyframe (`-g 999`).
+
+Both ELFs run in [Play!](https://purei.org), which needs no BIOS:
+`Play --elf client/replay.elf`. Its colour conversion is simplified, so black
+looks dark grey there.
+
+## Windows host
+
+Checked once by hand in a virtual machine with Windows Server 2022, with
+`tests/testclient.c` as the console: pairing key, video at 640x448 and 1280x720,
+5 % packet loss, screen capture through Desktop Duplication, sound, and that
+ViGEmBus creates the virtual controller. `PS2-Moonlight-Host.exe --headless`
+runs without a window, with the log on standard output and PINs from standard
+input; `--source test` replaces the screen with a test picture.
+
+## Not tested yet
+
+- The Windows host with a real PS2, and on Windows 10 or 11.
+- Its window, typing a PIN into it, mouse mode, rumble, the GDI fallback,
+  starting games, and changes of resolution during a stream.
+- Whether games see the buttons on Windows: the virtual machine had no driver
+  for Xbox 360 controllers, which Windows 10 and 11 include.
+- The picture adjustment and speed test on a real console; both only ran in the
+  emulator, which says nothing about speed.
+- Sound latency.
