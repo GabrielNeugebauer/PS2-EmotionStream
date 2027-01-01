@@ -23,8 +23,9 @@ has not been used with a console or on Windows 10/11 yet. See
 
 ## Set up the PC: Windows
 
-1. Copy `PS2-EmotionStream-Host.exe` to the PC and start it. Nothing needs to be
-   installed. It is not signed, so Windows SmartScreen warns about it: "More
+1. Get `PS2-EmotionStream-Host.exe` from the
+   [releases](https://github.com/GabrielNeugebauer/PS2-EmotionStream/releases)
+   and start it. Nothing needs to be installed. It is not signed, so Windows SmartScreen warns about it: "More
    info", then "Run anyway".
 2. Allow it on private networks when Windows Firewall asks.
 3. For controllers in games, install the free
@@ -51,8 +52,9 @@ If a firewall is on, allow UDP port 48100: `sudo ufw allow 48100/udp`.
 
 ## Set up the PS2
 
-[Build](docs/BUILDING.md) `client/emotionstream.elf`, copy it to a USB stick and
-start it with wLaunchELF or any other launcher. Pick your PC, then type the PIN
+Get `emotionstream.elf` from the
+[releases](https://github.com/GabrielNeugebauer/PS2-EmotionStream/releases) or
+[build it](docs/BUILDING.md), copy it to a USB stick and start it with wLaunchELF or any other launcher. Pick your PC, then type the PIN
 from the TV into the host's window (Windows) or terminal (Linux). That is only needed once;
 settings are kept on the memory card.
 
