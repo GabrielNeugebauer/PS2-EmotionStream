@@ -16,11 +16,11 @@ extern unsigned char clip[];
 extern unsigned int size_clip;
 
 #define HOST_IP (10 | 5u << 24)
-#define FPS 30
 #define STREAM_FRAMES 330
 
 static u8 s_reply[PM_MAX_PACKET];
 static int s_reply_len;
+static int s_fps = 30;
 static int s_test; /* streaming for the speed test */
 static struct pm_input s_last;
 static int s_paired, s_streaming, s_hellos;
@@ -130,7 +130,7 @@ static int next_packet(u8 *out)
 		e->session = 7;
 		return sizeof(*e);
 	}
-	if (s_frame * 1000 / FPS > now - s_stream_start)
+	if (s_frame * 1000 / s_fps > now - s_stream_start)
 		return -1;
 	s_history[s_frame % 16].frame = s_frame;
 	s_history[s_frame % 16].pos = s_pos;
@@ -202,6 +202,8 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		r->session = 7;
 		s_reply_len = sizeof(*r);
 		s_test = ((const struct pm_start *)buf)->flags & PM_START_TEST;
+		/* A "console" that can do 704x400 at the full rate. */
+		s_fps = ((const struct pm_start *)buf)->height > 400 ? 30 : ((const struct pm_start *)buf)->fps;
 		s_streaming = 1;
 		s_stream_start = plat_ms();
 		s_frame = s_frag = s_pos = s_audio_seq = 0;
@@ -239,18 +241,17 @@ u32 __wrap_net_address(void) { return 10 | 20u << 24; }
 void __wrap_net_mac(u8 mac[6]) { memcpy(mac, "\x00\x04\x1f\x12\x34\x56", 6); }
 int __wrap_session_socket(void) { return 3; }
 
-/* What the user "does" in the menus, one press every 0.8 seconds: a look at the
-   controller test, pairing and a stream, and then the speed test. */
+/* What the user "does" in the menus, one press every 0.8 seconds: the
+   controller test, pairing, and a stream, which begins with the speed test. */
 u32 __wrap_pad_pressed(void)
 {
-	static const u16 script[] = {0, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_CROSS, 0, PAD_UP, PAD_UP, PAD_UP, PAD_CROSS,
-				     0, 0, PAD_CROSS, 0, PAD_CROSS, 0, PAD_UP, PAD_CROSS};
+	static const u16 script[] = {0, 0, PAD_CROSS, 0, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_CROSS, 0, PAD_UP, PAD_UP, PAD_UP, PAD_CROSS};
 	static u32 step, last;
 
 	if (s_streaming || plat_ms() - last < 800)
 		return 0;
 	last = plat_ms();
-	return step < sizeof(script) / sizeof(script[0]) ? script[step++] : 0;
+	return step < sizeof(script) / sizeof(script[0]) ? script[step++] : PAD_CROSS;
 }
 
 /* And with the controller itself. */

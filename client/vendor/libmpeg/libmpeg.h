@@ -69,9 +69,12 @@ extern void MPEG_Destroy    ( void );
 extern void MPEG_BeginAccessUnit(void);
 
 /** Decode the queued access unit.
- * @param dst RGBA32 output in 16x16 blocks, or NULL to skip colour conversion.
+ * @param dst RGBA output in 16x16 blocks, or NULL to skip colour conversion.
  * @return 1 on success, 0 if the unit was damaged or not decodable. */
 extern int MPEG_DecodeAccessUnit(void *dst);
+
+/** Output RGBA5551 with dithering instead of RGBA32. */
+extern void MPEG_SetOutput16(int enable);
 
 /** CPU cycles spent on the last access unit. m_Wait is time the CPU had nothing
  * to do because the IPU was still busy, m_Motion is motion compensation on the

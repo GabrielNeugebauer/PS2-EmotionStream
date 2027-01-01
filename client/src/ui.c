@@ -10,35 +10,37 @@
 
 extern const u8 msx[]; /* 8x8 font from libdebug */
 
-#define LEFT 16
-#define TOP 14
+#define WIDTH (UI_COLS * 8)
+#define HEIGHT 196
+#define LEFT ((video_ui_w - WIDTH) / 2)
+#define TOP ((video_ui_h - HEIGHT) / 2)
 
-static u8 s_canvas[UI_W * UI_H] __attribute__((aligned(64)));
+static u8 s_canvas[UI_MAX_W * UI_MAX_H] __attribute__((aligned(64)));
 
 static void rect(int x, int y, int w, int h, u8 color)
 {
 	int j;
 
 	for (j = y; j < y + h; j++)
-		memset(&s_canvas[j * UI_W + x], color, w);
+		memset(&s_canvas[j * UI_MAX_W + x], color, w);
 }
 
 static void draw(int x, int y, u8 color, const char *s)
 {
 	int i, j;
 
-	for (; *s && x + 8 <= UI_W; s++, x += 8)
+	for (; *s && x + 8 <= video_ui_w; s++, x += 8)
 		for (j = 0; j < 8; j++)
 			for (i = 0; i < 8; i++)
 				if (msx[(u8)*s * 8 + j] & (0x80 >> i))
-					s_canvas[(y + j) * UI_W + x + i] = color;
+					s_canvas[(y + j) * UI_MAX_W + x + i] = color;
 }
 
 void ui_begin(const char *title)
 {
-	rect(0, 0, UI_W, UI_H, COL_BACK);
+	rect(0, 0, video_ui_w, video_ui_h, COL_BACK);
 	draw(LEFT, TOP, COL_TITLE, title);
-	rect(LEFT, TOP + 12, UI_W - 2 * LEFT, 1, COL_TITLE);
+	rect(LEFT, TOP + 12, WIDTH, 1, COL_TITLE);
 }
 
 void ui_text(int col, int row, u8 color, const char *fmt, ...)
@@ -69,7 +71,7 @@ static void show(void)
 void ui_end(const char *hint)
 {
 	if (hint)
-		draw(LEFT, UI_H - TOP - 8, COL_DIM, hint);
+		draw(LEFT, TOP + HEIGHT - 8, COL_DIM, hint);
 	show();
 }
 
@@ -117,6 +119,27 @@ void ui_message(const char *title, const char *text)
 	} while (!(pad_pressed() & (PAD_CROSS | PAD_CIRCLE)));
 }
 
+int ui_confirm(const char *title, const char *text, int seconds)
+{
+	u32 b;
+	int t;
+
+	pad_pressed();
+	for (t = seconds * video_refresh(); t > 0; t--) {
+		ui_begin(title);
+		wrapped(2, text);
+		ui_text(0, 10, COL_TITLE, "%d", t / video_refresh() + 1);
+		ui_end("X Yes   O No");
+		WaitSema(video_vsync_sema);
+		b = pad_pressed();
+		if (b & PAD_CROSS)
+			return 1;
+		if (b & PAD_CIRCLE)
+			return 0;
+	}
+	return 0;
+}
+
 int ui_menu(const char *title, const struct ui_item *items, int n, int *sel, const char *hint, int frames)
 {
 	const int rows = 12;
@@ -133,7 +156,7 @@ int ui_menu(const char *title, const struct ui_item *items, int n, int *sel, con
 		for (i = first; i < n && i < first + rows; i++) {
 			int row = i - first;
 			if (i == *sel)
-				rect(LEFT - 4, TOP + 18 + row * 12, UI_W - 2 * LEFT + 8, 12, COL_BAR);
+				rect(LEFT - 4, TOP + 18 + row * 12, WIDTH + 8, 12, COL_BAR);
 			ui_text(0, row, COL_TEXT, "%s", items[i].label);
 			if (items[i].value[0])
 				ui_text(UI_COLS - strlen(items[i].value), row, i == *sel ? COL_TITLE : COL_DIM, "%s", items[i].value);
@@ -198,13 +221,14 @@ int ui_edit_ip(const char *title, u32 *ip)
 
 void ui_overlay(const struct ui_overlay *o)
 {
+	const int left = 16, top = 14; /* in the corner, whatever the size of the canvas */
 	int i;
 
 	memset(s_canvas, COL_NONE, sizeof(s_canvas));
 	if (o->n) {
-		rect(LEFT - 4, TOP - 4, UI_W - 2 * LEFT + 8, 6 + 10 * o->n, COL_GLASS);
+		rect(left - 4, top - 4, WIDTH + 8, 6 + 10 * o->n, COL_GLASS);
 		for (i = 0; i < o->n; i++)
-			draw(LEFT, TOP + 10 * i, o->color[i] ? o->color[i] : COL_TEXT, o->line[i]);
+			draw(left, top + 10 * i, o->color[i] ? o->color[i] : COL_TEXT, o->line[i]);
 	}
 	video_set_ui(s_canvas);
 }

@@ -239,6 +239,17 @@ void _MPEG_Resume(void)
     _ipu_resume();
 }
 
+/* PS2-EmotionStream: 16-bit output with dithering, for pictures too large for
+   the video memory in 32 bits. */
+static u32 s_BlockSize  = RGBA32_BLOCK_SIZE;
+static u32 s_CSCCommand = IPU_COMMAND_CSC;
+
+void MPEG_SetOutput16(int enable)
+{
+    s_BlockSize  = enable ? RGBA32_BLOCK_SIZE / 2 : RGBA32_BLOCK_SIZE;
+    s_CSCCommand = enable ? IPU_COMMAND_CSC | 3 << 26 : IPU_COMMAND_CSC;
+}
+
 s32 _mpeg_dmac_handler(s32 channel, void *arg, void *addr)
 {
     (void)channel;
@@ -260,12 +271,12 @@ s32 _mpeg_dmac_handler(s32 channel, void *arg, void *addr)
     *R_EE_D3_MADR = cp->dest;
     *R_EE_D4_MADR = cp->source;
     cp->source += mbc * sizeof(_MPEGMacroBlock8);
-    cp->dest += mbc * RGBA32_BLOCK_SIZE;
+    cp->dest += mbc * s_BlockSize;
     cp->blocks    = cp->blocks - mbc;
-    *R_EE_D3_QWC  = (mbc * RGBA32_BLOCK_SIZE) >> 4;
+    *R_EE_D3_QWC  = (mbc * s_BlockSize) >> 4;
     *R_EE_D4_QWC  = (mbc * sizeof(_MPEGMacroBlock8)) >> 4;
     *R_EE_D4_CHCR = 0x101;
-    *R_EE_IPU_CMD = IPU_COMMAND_CSC | mbc;
+    *R_EE_IPU_CMD = s_CSCCommand | mbc;
     *R_EE_D3_CHCR = 0x100;
 
     ExitHandler();
@@ -286,17 +297,17 @@ int _MPEG_CSCImage(void *source, void *dest, int mbcount)
     *R_EE_D4_MADR = (u32)source;
 
     s_CSCParam.source = (u32)source + mbc * sizeof(_MPEGMacroBlock8);
-    s_CSCParam.dest   = (u32)dest + mbc * RGBA32_BLOCK_SIZE;
+    s_CSCParam.dest   = (u32)dest + mbc * s_BlockSize;
     s_CSCParam.blocks = mbcount - mbc;
 
     *R_EE_D4_QWC = (mbc * sizeof(_MPEGMacroBlock8)) >> 4;
-    *R_EE_D3_QWC = (mbc * RGBA32_BLOCK_SIZE) >> 4;
+    *R_EE_D3_QWC = (mbc * s_BlockSize) >> 4;
     /* PS2-EmotionStream: raise the flag before starting. The interrupt handler
        clears it, and could otherwise run first and leave it stuck at 1. */
     WRITE_ONCE(s_CSCFlag, 1);
     EnableDmac(3);
     *R_EE_D4_CHCR = 0x101;
-    *R_EE_IPU_CMD = IPU_COMMAND_CSC | mbc;
+    *R_EE_IPU_CMD = s_CSCCommand | mbc;
     *R_EE_D3_CHCR = 0x100;
 
     WaitSema(s_Sema);

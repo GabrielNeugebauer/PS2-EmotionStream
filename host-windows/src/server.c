@@ -315,12 +315,8 @@ static void launch(const struct app *app)
 
 static int valid(const struct pm_start *m)
 {
-	static const uint16_t w[] = {320, 512, 640, 704}, h[] = {224, 448, 480};
-	int i, j, size_ok = (m->width == 1024 && m->height == 576) || (m->width == 1280 && m->height == 720);
+	int size_ok = m->width >= 320 && m->width <= 1280 && m->height >= 224 && m->height <= 720 && m->width % 16 == 0 && m->height % 16 == 0;
 
-	for (i = 0; i < 4; i++)
-		for (j = 0; j < 3; j++)
-			size_ok |= m->width == w[i] && m->height == h[j];
 	return size_ok && (m->fps == 25 || m->fps == 30 || m->fps == 50 || m->fps == 60) && m->kbps >= 500 && m->kbps <= 20000;
 }
 

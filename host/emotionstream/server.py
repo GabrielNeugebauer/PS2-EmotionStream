@@ -17,8 +17,11 @@ PAIR_TIMEOUT = 60.0
 PACE_MBPS = 45  # the PS2's network chip only buffers 16 KB, so no bursts
 PACE_BURST = 6
 HISTORY = 24  # frames kept for retransmission
-SIZES = {(w, h) for w in (320, 512, 640, 704) for h in (224, 448, 480)} | {(1024, 576), (1280, 720)}
 STATUS_EVERY = 6  # input messages
+
+
+def size_ok(width, height):
+    return 320 <= width <= 1280 and 224 <= height <= 720 and width % 16 == height % 16 == 0
 
 
 def log(message):
@@ -293,7 +296,7 @@ class Server:
             if self.starting:
                 self.send(p.started(p.BUSY, nonce), addr)
                 return
-            if (width, height) not in SIZES or fps not in (25, 30, 50, 60) or not 500 <= kbps <= 20000:
+            if not size_ok(width, height) or fps not in (25, 30, 50, 60) or not 500 <= kbps <= 20000:
                 self.send(p.started(p.FAILED, nonce), addr)
                 return
             if self.stream:

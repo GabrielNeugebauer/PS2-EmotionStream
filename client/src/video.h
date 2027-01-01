@@ -4,8 +4,15 @@
 
 #include <tamtypes.h>
 
-#define UI_W 320
-#define UI_H 224
+/* What the console sends to the TV. 1080i needs component cables or an HDMI
+   adapter; the normal signal works with everything. */
+enum video_mode { VIDEO_1080I = 1, VIDEO_SD };
+
+/* The canvas for menus is drawn at twice its size, so its own size depends on
+   the mode. Rows are always UI_MAX_W bytes apart. */
+#define UI_MAX_W 480
+#define UI_MAX_H 270
+extern int video_ui_w, video_ui_h;
 
 /* Colours of the UI layer, which has one byte per pixel. */
 enum { COL_NONE, COL_BACK, COL_BAR, COL_DIM, COL_TEXT, COL_TITLE, COL_BAD, COL_GLASS };
@@ -23,9 +30,10 @@ struct video_fit {
 /* Signalled on every vertical blank, for the input thread. */
 extern int video_vsync_sema;
 
-int video_init(void);
-void video_max(int *w, int *h); /* the largest picture that can be shown */
-int video_refresh(void);
+int video_init(enum video_mode mode);
+void video_set_mode(enum video_mode mode);
+int video_refresh(void); /* of the current mode, in Hz */
+int video_fits(int w, int h); /* can pictures of this size be shown? */
 
 /* Decode one complete MPEG-2 frame. `data` must be 64-byte aligned.
    With show = 0 it only updates the reference frame, which is quicker.
@@ -36,7 +44,7 @@ int video_decode(const u8 *data, u32 size, int show);
    to cover the whole screen. May be called at any time. */
 void video_set_fit(const struct video_fit *fit, int aspect);
 
-/* Upload a 320x224 canvas as the UI layer. */
+/* Upload the canvas as the UI layer. */
 void video_set_ui(const u8 *canvas);
 
 /* Compose the next screen and show it at the next vertical blank. */

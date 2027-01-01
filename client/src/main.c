@@ -1,3 +1,4 @@
+#include <delaythread.h>
 #include <iopcontrol.h>
 #include <iopheap.h>
 #include <kernel.h>
@@ -383,29 +384,39 @@ static void stream(struct result *res, u32 limit, const char *test)
 
 /* ---- menus ---- */
 
-/* In the order the settings file numbers them, and by size. */
-static const u16 s_widths[] = {640, 512, 320, 704}, s_heights[] = {448, 224, 480};
-static const u8 s_width_order[] = {2, 1, 0, 3}, s_height_order[] = {1, 0, 2};
+/* By how much work they are. Most are 16:9 with square pixels. 960x544 is
+   what the screen has in 1080i. */
+static const struct {
+	u16 w, h;
+} s_sizes[] = {{512, 288}, {640, 368}, {704, 400}, {768, 432}, {848, 480}, {960, 544}};
+#define NSIZES (int)(sizeof(s_sizes) / sizeof(s_sizes[0]))
+#define SAFE_SIZE 1 /* until the speed test has run */
 
-static int allowed(int w, int h)
+static int fits(int size)
 {
-	int max_w, max_h;
-
-	video_max(&max_w, &max_h);
-	return w <= max_w && h <= max_h;
+	return video_fits(s_sizes[size].w, s_sizes[size].h);
 }
 
-/* The next allowed index in the given order, wrapping around. */
-static int next_size(const u16 *sizes, const u8 *order, int n, int now, int step, int is_height)
+static int frame_rate(int slow)
 {
-	int i;
+	return slow ? video_refresh() / 2 : video_refresh();
+}
 
-	for (i = 0; i < n && order[i] != now; i++)
-		;
-	do
-		i = (i + step + n) % n;
-	while (!(is_height ? allowed(0, sizes[order[i]]) : allowed(sizes[order[i]], 0)));
-	return order[i];
+/* The size to use, as an index. */
+static int current_size(void)
+{
+	int best = s_cfg.slow ? s_cfg.best_slow : s_cfg.best_fast;
+	int size = s_cfg.size ? s_cfg.size - 1 : best ? best - 1 : SAFE_SIZE;
+
+	while (size && !fits(size)) /* chosen with another screen mode */
+		size--;
+	return size;
+}
+
+/* 200 bits for every macroblock look good; the network has its limits. */
+static int auto_kbps(int size, int fps)
+{
+	return clamp(s_sizes[size].w * s_sizes[size].h / 256 * fps / 5, 3000, 14000);
 }
 
 static void ip_text(char *out, int size, u32 ip)
@@ -474,13 +485,13 @@ static int pair(u32 ip)
 	return r;
 }
 
-static void stream_settings(struct stream_config *cfg, int app)
+static void stream_settings(struct stream_config *cfg, int app, int size, int fps)
 {
 	memset(cfg, 0, sizeof(*cfg));
-	cfg->width = s_widths[s_cfg.width];
-	cfg->height = s_heights[s_cfg.height];
-	cfg->kbps = s_cfg.kbps;
-	cfg->fps = s_cfg.fps;
+	cfg->width = s_sizes[size].w;
+	cfg->height = s_sizes[size].h;
+	cfg->fps = fps;
+	cfg->kbps = s_cfg.kbps ? s_cfg.kbps : auto_kbps(size, fps);
 	cfg->audio = s_cfg.audio;
 	cfg->wide = !s_cfg.fit.tv43; /* only matters to hosts that do not know PM_START_FIT */
 	cfg->app = app;
@@ -489,105 +500,123 @@ static void stream_settings(struct stream_config *cfg, int app)
 
 /* ---- speed test ---- */
 
-#define STEP_MS 5000
+#define STEP_MS 3500
 
-static const struct {
-	u16 w, h;
-	u8 half; /* of the refresh rate */
-	u16 kbps;
-} s_steps[] = {
-	{512, 448, 0, 6000}, {640, 448, 0, 6000}, {640, 448, 0, 10000}, {704, 480, 0, 8000},
-	{704, 480, 0, 12000}, {704, 480, 0, 18000}, {704, 480, 1, 12000},
-	/* more than can be shown, to see how much there is in reserve */
-	{1024, 576, 1, 10000}, {1280, 720, 1, 12000},
-};
-#define NSTEPS (int)(sizeof(s_steps) / sizeof(s_steps[0]))
+static struct step {
+	int size, fps, kbps, ok;
+	u32 us, lost;
+} s_steps[8];
+static int s_nsteps;
 
-/* Streams a test picture with one setting after the other. `challenge` is used up. */
-static void speed_test(u32 ip, struct pm_challenge *challenge)
+/* Streams the test picture for a moment. Returns whether this is good enough to
+   play with, or -1 if it did not work out. `challenge` is used up and renewed. */
+static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 {
-	static struct result res[NSTEPS];
-	int i, r, n = 0, best = -1, step_of[NSTEPS], full = video_refresh();
+	struct step *t = &s_steps[s_nsteps];
+	struct stream_config cfg;
+	struct result res;
 	char text[108];
-	u32 b;
+	u32 wanted;
+	int r;
 
-	for (i = 0; i < NSTEPS; i++) {
-		struct stream_config cfg;
-		struct result *t = &res[n];
-		u32 frames_wanted;
-
-		if (s_steps[i].w <= 704 && !allowed(s_steps[i].w, s_steps[i].h))
-			continue;
-		stream_settings(&cfg, 0);
-		cfg.width = s_steps[i].w;
-		cfg.height = s_steps[i].h;
-		cfg.fps = s_steps[i].half ? full / 2 : full;
-		cfg.kbps = s_steps[i].kbps;
-		cfg.flags |= PM_START_TEST;
-		r = session_start(&s_session, s_sock, ip, s_cfg.key, challenge, &cfg, s_rx_memory, ui_busy, "Speed test");
-		if (r != SESSION_OK) {
-			if (r != SESSION_CANCELLED)
-				ui_message("Speed test", error_text(r));
-			break;
-		}
-		snprintf(text, sizeof(text), "Test %d/%d: %dx%d %dfps %dMbps", i + 1, NSTEPS, cfg.width, cfg.height, cfg.fps, cfg.kbps / 1000);
-		stream(t, STEP_MS, text);
-		if (!s_session.ended) {
-			u32 us = average_us(t->decode, t->shown), kbps = t->bytes / t->ms * 8;
-			snprintf(text, sizeof(text), "%dx%d@%d %dk: %lu.%lu ms (ipu %lu cpu %lu csc %lu) max %lu, %lu/%lu, lost %lu, %luk",
-				 cfg.width, cfg.height, cfg.fps, cfg.kbps, UL(us / 1000), UL(us / 100 % 10),
-				 UL(average_us(t->wait, t->shown)), UL(average_us(t->motion, t->shown)),
-				 UL(average_us(t->color, t->shown)), UL(t->worst), UL(t->shown), UL(t->frames), UL(t->lost), UL(kbps));
-			session_report(&s_session, text);
-			session_stop(&s_session);
-			/* Good enough to play with: some time to spare, nothing skipped or lost. */
-			frames_wanted = cfg.fps * (t->ms - 700) / 1000;
-			if (allowed(cfg.width, cfg.height) && us * cfg.fps < 850000 && t->lost < 3 &&
-			    t->shown > frames_wanted * 9 / 10 &&
-			    (best < 0 || !s_steps[i].half || s_steps[step_of[best]].half))
-				best = n;
-			step_of[n++] = i;
-		}
-		if (s_quit || s_session.ended)
-			break;
-		if (session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Speed test") != SESSION_OK)
-			break;
+	stream_settings(&cfg, 0, size, frame_rate(slow));
+	cfg.kbps = auto_kbps(size, cfg.fps);
+	cfg.flags |= PM_START_TEST;
+	r = session_start(&s_session, s_sock, ip, s_cfg.key, challenge, &cfg, s_rx_memory, ui_busy, "Finding the best picture");
+	if (r != SESSION_OK) {
+		if (r != SESSION_CANCELLED)
+			ui_message("Speed test", error_text(r));
+		return -1;
 	}
-	if (!n)
-		return;
+	snprintf(text, sizeof(text), "Finding the best picture: %dx%d@%d", cfg.width, cfg.height, cfg.fps);
+	stream(&res, STEP_MS, text);
+	if (s_session.ended) {
+		ui_message("Speed test", "The connection to the PC was lost.");
+		return -1;
+	}
+
+	t->size = size;
+	t->fps = cfg.fps;
+	t->kbps = cfg.kbps;
+	t->us = average_us(res.decode, res.shown);
+	t->lost = res.lost;
+	/* Some time to spare, and nothing skipped or lost. Starting takes a moment. */
+	wanted = cfg.fps * (res.ms - 700) / 1000;
+	t->ok = res.shown > wanted * 9 / 10 && t->us * cfg.fps < 850000 && t->lost < 3;
+
+	snprintf(text, sizeof(text), "%dx%d@%d %dk: %lu.%lu ms (ipu %lu cpu %lu csc %lu) max %lu, %lu/%lu, lost %lu: %s",
+		 cfg.width, cfg.height, cfg.fps, cfg.kbps, UL(t->us / 1000), UL(t->us / 100 % 10),
+		 UL(average_us(res.wait, res.shown)), UL(average_us(res.motion, res.shown)), UL(average_us(res.color, res.shown)),
+		 UL(res.worst), UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
+	session_report(&s_session, text);
+	session_stop(&s_session);
+	if (s_quit)
+		return -1;
+	s_nsteps++;
+	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
+	return r == SESSION_OK ? t->ok : -1;
+}
+
+/* Finds the largest size above `known` that works, by halving the range.
+   Returns -1 if none does, and -2 if the test was stopped. */
+static int search(u32 ip, struct pm_challenge *challenge, int slow, int known)
+{
+	int high = NSIZES - 1;
+
+	while (high > known) {
+		int middle = (known + high + 1) / 2, ok = fits(middle) ? measure(ip, challenge, middle, slow) : 0;
+		if (ok < 0)
+			return -2;
+		if (ok)
+			known = middle;
+		else
+			high = middle - 1;
+	}
+	return known;
+}
+
+/* Measures what console and network can do, and sets everything accordingly.
+   Returns 0 if nothing was changed. `challenge` stays usable if it returns 1. */
+static int speed_test(u32 ip, struct pm_challenge *challenge)
+{
+	int fast, slow, i;
+
+	s_nsteps = 0;
+	fast = search(ip, challenge, 0, -1);
+	if (fast == -2)
+		return 0;
+	/* What works at the full rate also does at half of it. */
+	slow = search(ip, challenge, 1, fast);
+	if (slow == -2)
+		return 0;
+
+	s_cfg.best_fast = fast < 0 ? 1 : fast + 1;
+	s_cfg.best_slow = slow < 0 ? 1 : slow + 1;
+	s_cfg.slow = fast < SAFE_SIZE; /* smooth, unless it would be very coarse */
+	s_cfg.size = s_cfg.kbps = 0;
 
 	pad_pressed();
 	do {
-		ui_begin("Speed test");
-		ui_text(0, 0, COL_DIM, "picture      Mbps  decode  could do");
-		for (i = 0; i < n; i++) {
-			int k = step_of[i];
-			u32 us = average_us(res[i].decode, res[i].shown);
-			ui_text(0, 1 + i, i == best ? COL_TITLE : COL_TEXT, "%4dx%-3d @%d %3d %4lu.%lums %4lufps%s", s_steps[k].w, s_steps[k].h,
-				s_steps[k].half ? full / 2 : full, s_steps[k].kbps / 1000, UL(us / 1000), UL(us / 100 % 10),
-				UL(us ? 1000000 / us : 0), res[i].lost > 2 ? "!" : "");
+		ui_begin("Best picture");
+		for (i = 0; i < s_nsteps; i++) {
+			const struct step *t = &s_steps[i];
+			ui_text(0, i, t->ok ? COL_TEXT : COL_DIM, "%dx%d @%d %2dMbps %2lu.%lums %s", s_sizes[t->size].w, s_sizes[t->size].h,
+				t->fps, t->kbps / 1000, UL(t->us / 1000), UL(t->us / 100 % 10),
+				t->ok ? "good" : t->lost > 2 ? "network" : "slow");
 		}
-		ui_text(0, 10, COL_DIM, "! = packets lost on the network.");
-		ui_text(0, 11, COL_DIM, "The PC has this list in its log.");
-		if (best >= 0)
-			ui_text(0, 12, COL_TITLE, "Best: %dx%d %dfps %dMbps", s_steps[step_of[best]].w, s_steps[step_of[best]].h,
-				s_steps[step_of[best]].half ? full / 2 : full, s_steps[step_of[best]].kbps / 1000);
-		ui_end(best >= 0 ? "X Use the best one   O Change nothing" : "O Back");
+		for (i = 0; i < 2; i++) {
+			int best = i ? slow : fast;
+			ui_text(0, 8 + i, i == s_cfg.slow ? COL_TITLE : COL_TEXT, "%d fps: %dx%d%s", frame_rate(i),
+				s_sizes[best < 0 ? 0 : best].w, s_sizes[best < 0 ? 0 : best].h,
+				best < 0 ? " (not smooth)" : i == s_cfg.slow ? "  <- in use" : "");
+		}
+		ui_text(0, 11, COL_DIM, "Settings > Frame rate switches");
+		ui_text(0, 12, COL_DIM, "between the two.");
+		ui_end("X OK");
 		WaitSema(video_vsync_sema);
-		b = pad_pressed();
-	} while (!(b & (PAD_CROSS | PAD_CIRCLE)));
-	if (b & PAD_CROSS && best >= 0) {
-		int k = step_of[best];
-		for (i = 0; i < 4; i++)
-			if (s_widths[i] == s_steps[k].w)
-				s_cfg.width = i;
-		for (i = 0; i < 3; i++)
-			if (s_heights[i] == s_steps[k].h)
-				s_cfg.height = i;
-		s_cfg.fps = s_steps[k].half ? full / 2 : full;
-		s_cfg.kbps = s_steps[k].kbps;
-		save();
-	}
+	} while (!(pad_pressed() & (PAD_CROSS | PAD_CIRCLE)));
+	save();
+	return 1;
 }
 
 static void connect_to(u32 ip)
@@ -596,7 +625,7 @@ static void connect_to(u32 ip)
 	static struct ui_item items[PM_MAX_APPS + 1];
 	struct stream_config cfg;
 	struct result res;
-	int r, i, sel = 0;
+	int r, i, sel = 0, tested = s_cfg.best_slow;
 
 	memset(&challenge, 0, sizeof(challenge));
 	r = s_cfg.have_key ? session_hello(s_sock, ip, s_cfg.key, &challenge, ui_busy, "Connecting") : SESSION_NOT_PAIRED;
@@ -620,7 +649,7 @@ static void connect_to(u32 ip)
 		memset(items, 0, sizeof(items));
 		for (i = 0; i < challenge.napps; i++)
 			snprintf(items[i].label, sizeof(items[i].label), "%.*s", PM_NAME_LEN - 1, challenge.apps[i]);
-		strcpy(items[i].label, "Speed test (about a minute)");
+		strcpy(items[i].label, "Find the best picture (30 s)");
 		r = ui_menu("Choose what to stream", items, challenge.napps + 1, &sel, "X Start  O Back", 0);
 		if (r == UI_BACK)
 			return;
@@ -630,7 +659,14 @@ static void connect_to(u32 ip)
 		if (r == challenge.napps) {
 			speed_test(ip, &challenge);
 		} else {
-			stream_settings(&cfg, sel);
+			/* The first time, find out what is possible before anything else. */
+			if (!tested && !s_cfg.size) {
+				tested = 1;
+				if (!speed_test(ip, &challenge) &&
+				    session_hello(s_sock, ip, s_cfg.key, &challenge, ui_busy, "Reconnecting") != SESSION_OK)
+					return;
+			}
+			stream_settings(&cfg, sel, current_size(), frame_rate(s_cfg.slow));
 			r = session_start(&s_session, s_sock, ip, s_cfg.key, &challenge, &cfg, s_rx_memory, ui_busy, "Starting the stream");
 			if (r == SESSION_OK) {
 				stream(&res, 0, NULL);
@@ -696,23 +732,51 @@ static int cycle(int value, int step, int count)
 	return (value + step + count) % count;
 }
 
+static const char *signal_name(void)
+{
+	return s_cfg.screen == VIDEO_1080I ? "1080i" : video_refresh() == 50 ? "576i" : "480i";
+}
+
+/* Keeps 1080i only if somebody can see it: most cables cannot carry it. */
+static void try_1080i(void)
+{
+	video_set_mode(VIDEO_1080I);
+	s_cfg.screen = VIDEO_1080I;
+	if (!ui_confirm("1080i", "Can you see this properly?\n\nWithout an answer, the picture goes back to the standard signal.", 15)) {
+		video_set_mode(VIDEO_SD);
+		s_cfg.screen = VIDEO_SD;
+	}
+}
+
+static void change_signal(void)
+{
+	if (s_cfg.screen == VIDEO_1080I) {
+		video_set_mode(VIDEO_SD);
+		s_cfg.screen = VIDEO_SD;
+	} else {
+		try_1080i();
+	}
+}
+
 static void settings(void)
 {
-	static const int rates[] = {1500, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000};
+	static const int rates[] = {0, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000};
 	const int nrates = sizeof(rates) / sizeof(rates[0]);
 	struct ui_item it[10];
-	int sel = 0, r, step, i, full = video_refresh();
+	int sel = 0, r, step, i;
 
 	for (;;) {
+		int size = current_size(), kbps = s_cfg.kbps ? s_cfg.kbps : auto_kbps(size, frame_rate(s_cfg.slow));
+
 		memset(it, 0, sizeof(it));
-		strcpy(it[0].label, "Horizontal resolution");
-		snprintf(it[0].value, sizeof(it[0].value), "%d", s_widths[s_cfg.width]);
-		strcpy(it[1].label, "Vertical resolution");
-		snprintf(it[1].value, sizeof(it[1].value), "%d", s_heights[s_cfg.height]);
-		strcpy(it[2].label, "Frame rate");
-		snprintf(it[2].value, sizeof(it[2].value), "%d", s_cfg.fps);
-		strcpy(it[3].label, "Bit rate");
-		snprintf(it[3].value, sizeof(it[3].value), "%d.%d Mbps", s_cfg.kbps / 1000, s_cfg.kbps / 100 % 10);
+		strcpy(it[0].label, "Resolution");
+		snprintf(it[0].value, sizeof(it[0].value), s_cfg.size ? "%dx%d" : "Automatic: %dx%d", s_sizes[size].w, s_sizes[size].h);
+		strcpy(it[1].label, "Frame rate");
+		snprintf(it[1].value, sizeof(it[1].value), "%d", frame_rate(s_cfg.slow));
+		strcpy(it[2].label, "Bit rate");
+		snprintf(it[2].value, sizeof(it[2].value), "%s%d.%d Mbps", s_cfg.kbps ? "" : "Automatic: ", kbps / 1000, kbps / 100 % 10);
+		strcpy(it[3].label, "Signal to the TV");
+		strcpy(it[3].value, signal_name());
 		strcpy(it[4].label, "TV shape");
 		strcpy(it[4].value, s_cfg.fit.tv43 ? "4:3" : "16:9");
 		strcpy(it[5].label, "Sound");
@@ -732,18 +796,20 @@ static void settings(void)
 		step = r == UI_LEFT ? -1 : 1;
 		switch (sel) {
 		case 0:
-			s_cfg.width = next_size(s_widths, s_width_order, 4, s_cfg.width, step, 0);
+			do
+				s_cfg.size = cycle(s_cfg.size, step, NSIZES + 1);
+			while (s_cfg.size && !fits(s_cfg.size - 1));
 			break;
 		case 1:
-			s_cfg.height = next_size(s_heights, s_height_order, 3, s_cfg.height, step, 1);
+			s_cfg.slow ^= 1;
 			break;
-		case 2:
-			s_cfg.fps = s_cfg.fps == full ? full / 2 : full;
-			break;
-		case 3:
+		case 2: /* the first one is 0 */
 			for (i = 0; i < nrates - 1 && rates[i] < s_cfg.kbps; i++)
 				;
 			s_cfg.kbps = rates[cycle(i, step, nrates)];
+			break;
+		case 3:
+			change_signal();
 			break;
 		case 4:
 			s_cfg.fit.tv43 ^= 1;
@@ -865,7 +931,7 @@ static void main_menu(int have_net)
 int main(void)
 {
 	ee_sema_t sema;
-	int have_net;
+	int have_net, i;
 	u8 mac[6];
 
 	SifInitRpc(0);
@@ -880,8 +946,21 @@ int main(void)
 	sbv_patch_disable_prefix_check();
 
 	ChangeThreadPriority(GetThreadId(), PRIO_DECODE);
+	pad_init();
+	save_init();
+	save_load(&s_cfg);
+	/* The same way out of an invisible picture as in OPL. */
+	for (i = 0; i < 40; i++) {
+		struct pm_pad p[2];
+
+		pad_read(p);
+		if (((p[0].buttons | p[1].buttons) & (PAD_TRIANGLE | PAD_CROSS)) == (PAD_TRIANGLE | PAD_CROSS))
+			s_cfg.screen = VIDEO_SD;
+		DelayThread(16000);
+	}
+
 	s_rx_memory = memalign(64, RX_SLOTS * RX_SLOT_BYTES);
-	if (video_init() < 0 || !s_rx_memory) {
+	if (video_init(s_cfg.screen == VIDEO_SD ? VIDEO_SD : VIDEO_1080I) < 0 || !s_rx_memory) {
 		printf("emotionstream: out of memory\n");
 		SleepThread();
 	}
@@ -891,15 +970,10 @@ int main(void)
 	sema.max_count = 2;
 	s_done_sema = CreateSema(&sema);
 
-	pad_init();
-	ui_busy("Starting");
-	save_init();
-	save_load(&s_cfg);
-	if (!allowed(s_widths[s_cfg.width], 0)) /* a card from another region */
-		s_cfg.width = 0;
-	if (!allowed(0, s_heights[s_cfg.height]))
-		s_cfg.height = 0;
 	video_set_fit(&s_cfg.fit, 0);
+	if (!s_cfg.screen)
+		try_1080i();
+	ui_busy("Starting");
 	audio_init();
 	have_net = net_init(&s_cfg) == 0;
 	net_mac(mac);

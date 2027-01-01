@@ -29,16 +29,16 @@ int __wrap_MPEG_DecodeAccessUnit(void *dst)
 static void show(const char *s)
 {
 	extern const u8 msx[];
-	static u8 canvas[UI_W * UI_H];
+	static u8 canvas[UI_MAX_W * UI_MAX_H];
 	int x, i, j;
 
 	memset(canvas, COL_NONE, sizeof(canvas));
-	memset(canvas + UI_W * 8, COL_BACK, UI_W * 12);
+	memset(canvas + UI_MAX_W * 8, COL_BACK, UI_MAX_W * 12);
 	for (x = 8; *s; s++, x += 8)
 		for (j = 0; j < 8; j++)
 			for (i = 0; i < 8; i++)
 				if (msx[(u8)*s * 8 + j] & (0x80 >> i))
-					canvas[(10 + j) * UI_W + x + i] = COL_TEXT;
+					canvas[(10 + j) * UI_MAX_W + x + i] = COL_TEXT;
 	video_set_ui(canvas);
 }
 
@@ -52,7 +52,7 @@ int main(void)
 	sceSifInitRpc(0);
 	ChangeThreadPriority(GetThreadId(), 0x60);
 	printf("SELFTEST start, clip %u bytes\n", size_clip);
-	if (video_init() < 0) {
+	if (video_init(VIDEO_1080I) < 0) {
 		printf("SELFTEST FAIL video_init\n");
 		SleepThread();
 	}

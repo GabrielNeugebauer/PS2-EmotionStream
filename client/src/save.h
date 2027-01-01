@@ -10,10 +10,11 @@ struct config {
 	u8 key[16]; /* identifies this console to hosts */
 	int have_key;
 	u32 host; /* last host, network byte order */
-	int width;  /* 0: 640, 1: 512, 2: 320, 3: 704 */
-	int height; /* 0: 448, 1: 224, 2: 480 */
-	int fps;
-	int kbps;
+	int screen;    /* enum video_mode, or 0 until it is known what the TV can show */
+	int size;      /* 0: automatic, otherwise 1 + index into main.c's list */
+	int slow;      /* half the refresh rate */
+	int kbps;      /* 0: automatic */
+	int best_fast, best_slow; /* sizes the speed test found, numbered like `size`; 0 if it has not run */
 	int audio;
 	struct video_fit fit;
 	int dhcp;

@@ -71,23 +71,32 @@ In mouse mode the left stick moves, the right stick scrolls, and Cross, Circle
 and Square are left, right and middle click. Games see an Xbox 360 controller,
 with analog triggers and rumble. Both controller ports work.
 
-## Settings
+## Picture
 
-Start with the defaults (640x448, half the TV's refresh rate, 6 Mbps). If the
-statistics show a decode time well under 16 ms, try the full frame rate. If it
-is above that, lower the horizontal resolution first.
+**1080i.** The program sends 1080i to the TV, as OPL can. That needs component
+cables or an HDMI adapter that accepts 1080i; composite, S-Video and RF cannot
+carry it. The first time, it asks whether you can see the picture and goes back
+to the standard signal (480i or 576i) if nobody answers within 15 seconds. You
+can change this in Settings. If the picture is ever invisible, hold Triangle and
+Cross while the program starts.
+
+1080i is always 60 Hz, also on PAL consoles. The menus and the video are drawn
+at 960x540 and enlarged by the console.
+
+**Automatic quality.** Before the first stream the PS2 tries several resolutions
+for about half a minute, and then uses the largest one that it can decode
+smoothly: one for 60 fps and one for 30 fps. "Frame rate" in Settings switches
+between the two. 60 is the most any setting gives, because the TV signal has no
+more. Run "Find the best picture" in the list of games again after changing the
+network or the signal. Resolution and bit rate can also be set by hand, up to
+960x544 (640x368 to 768x432 with the standard signal), which is what
+fits into the PS2's video memory.
 
 **Fitting the TV.** During a stream, press Select + L1 + R1 + Triangle. The
 D-pad changes the size, R1 or R2 with the D-pad moves the picture, Square
 switches between a 16:9 and a 4:3 TV, and Triangle between filling the screen
 and keeping the proportions. Cross finishes. This is saved on the memory card
 when the stream ends. The TV itself should be set to show the PS2 full screen.
-
-**Finding the console's limit.** "Speed test" in the PS2's list of games tries
-nine combinations of resolution, frame rate and bit rate in about a minute,
-lists how long decoding took, and can apply the best one. The list also goes to
-the PC's log, in lines starting with `PS2:`. The two largest sizes are only
-decoded, not shown, since they do not fit in the PS2's video memory.
 
 On Linux, games and programs can be added to the PS2's list in
 `~/.config/ps2moon/config.json`:

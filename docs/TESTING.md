@@ -34,6 +34,7 @@ input; `--source test` replaces the screen with a test picture.
   starting games, and changes of resolution during a stream.
 - Whether games see the buttons on Windows: the virtual machine had no driver
   for Xbox 360 controllers, which Windows 10 and 11 include.
-- The picture adjustment and speed test on a real console; both only ran in the
-  emulator, which says nothing about speed.
+- 1080i output, the automatic choice of the resolution and the picture
+  adjustment on a real console. They ran in the emulator, which says nothing
+  about speed and only shows the upper half of a 1080i picture drawn this way.
 - Sound latency.

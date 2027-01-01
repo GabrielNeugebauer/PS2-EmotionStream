@@ -1,4 +1,4 @@
-/* Text menus on a 320x224 canvas. Main thread only. */
+/* Text menus. Main thread only. */
 #ifndef PM_UI_H
 #define PM_UI_H
 
@@ -6,11 +6,11 @@
 
 #include "video.h" /* for the colours */
 
-#define UI_COLS 36
+#define UI_COLS 36 /* centred on the screen */
 
 struct ui_item {
 	char label[40];
-	char value[24]; /* drawn on the right; items with a value react to left/right */
+	char value[28]; /* drawn on the right; items with a value react to left/right */
 };
 
 void ui_begin(const char *title);
@@ -20,6 +20,7 @@ void ui_end(const char *hint); /* draws the footer and shows the screen */
 /* Shows a message with an animated ellipsis; returns 1 when Circle is pressed.
    Fits session.h's wait_fn, with `text` as the argument. */
 int ui_busy(void *text);
+int ui_confirm(const char *title, const char *text, int seconds); /* 1 if Cross is pressed in time */
 void ui_message(const char *title, const char *text); /* waits for Cross */
 
 enum { UI_BACK = -1, UI_LEFT = -2, UI_RIGHT = -3, UI_TIMEOUT = -4, UI_EXTRA = -5 };
