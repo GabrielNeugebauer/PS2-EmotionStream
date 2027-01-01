@@ -1,5 +1,5 @@
 /* Turns the PS2's controllers into Xbox 360 controllers, or into a mouse while
-   "mouse mode" is on. The behaviour matches host/ps2cloud/gamepad.py. All
+   "mouse mode" is on. The behaviour matches host/emotionstream/gamepad.py. All
    functions are called with the stream's lock held, except for the callback. */
 #include "host.h"
 

@@ -123,7 +123,7 @@ void MPEG_BeginAccessUnit(void)
     _MPEG_ResetInput();
 }
 
-/* PS2-Cloud-gaming: where the time goes, in CPU cycles. */
+/* PS2-EmotionStream: where the time goes, in CPU cycles. */
 static MPEGTimes s_Times;
 
 static inline u32 _cycles(void)

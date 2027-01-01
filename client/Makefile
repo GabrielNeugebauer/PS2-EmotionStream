@@ -3,7 +3,7 @@ ifeq ($(PS2SDK),)
 $(error PS2SDK is not set. Run "source ../env.sh" first, or see docs/BUILDING.md)
 endif
 
-EE_BIN = ps2cloud.elf
+EE_BIN = emotionstream.elf
 IRX = ps2dev9 netman smap freesd audsrv
 OBJ = main ui save net session rx sha256 audio pad video
 

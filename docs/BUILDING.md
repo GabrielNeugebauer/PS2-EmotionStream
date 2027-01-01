@@ -13,7 +13,7 @@ and unpack it into `.toolchain/`:
 Then:
 
     source env.sh
-    make -C client        # client/ps2cloud.elf
+    make -C client        # client/emotionstream.elf
 
 If you already have ps2dev, set `PS2DEV` before sourcing `env.sh`.
 
@@ -25,7 +25,7 @@ the console needs.
 It is cross-compiled on Linux (x86-64):
 
     make -C host-windows deps     # once; compiler and FFmpeg, into .toolchain/
-    make -C host-windows          # host-windows/PS2-Cloud-gaming-Host.exe
+    make -C host-windows          # host-windows/PS2-EmotionStream-Host.exe
 
 The result is a single file without further dependencies. Only FFmpeg's MPEG-2
 encoder and scaler are built in, unmodified. To use another FFmpeg, change

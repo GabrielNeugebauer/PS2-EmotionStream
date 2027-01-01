@@ -1,4 +1,4 @@
-/* config.ini, next to other programs' settings in %APPDATA%\PS2-Cloud-gaming. */
+/* config.ini, next to other programs' settings in %APPDATA%\PS2-EmotionStream. */
 #include "host.h"
 
 #include <shlobj.h>
@@ -7,7 +7,7 @@
 static WCHAR s_path[MAX_PATH];
 
 static const char INITIAL[] =
-	"; PS2-Cloud-gaming settings. Save the file and reconnect the PS2 to apply changes.\r\n"
+	"; PS2-EmotionStream settings. Save the file and reconnect the PS2 to apply changes.\r\n"
 	"\r\n"
 	"[apps]\r\n"
 	"; Games and programs for the PS2's list: name=path, command or link\r\n"
@@ -24,7 +24,7 @@ void config_init(const WCHAR *path)
 		GetFullPathNameW(path, MAX_PATH, s_path, NULL);
 	} else {
 		SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, dir);
-		wcscat_s(dir, MAX_PATH, L"\\PS2-Cloud-gaming");
+		wcscat_s(dir, MAX_PATH, L"\\PS2-EmotionStream");
 		CreateDirectoryW(dir, NULL);
 		swprintf(s_path, MAX_PATH, L"%ls\\config.ini", dir);
 	}

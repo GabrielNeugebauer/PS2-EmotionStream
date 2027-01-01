@@ -10,7 +10,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host"))
-from ps2cloud import gamepad as g  # noqa: E402
+from emotionstream import gamepad as g  # noqa: E402
 
 
 def nodes():
@@ -44,7 +44,7 @@ def events(fd):
 pads = g.Controllers(print)
 idle = (g.CONNECTED | g.ANALOG, 0, 0, 0, 128, 128, 128, 128)
 pads.update(0, *idle)
-fd = os.open(find("PS2-Cloud-gaming pad 1"), os.O_RDWR | os.O_NONBLOCK)
+fd = os.open(find("PS2-EmotionStream pad 1"), os.O_RDWR | os.O_NONBLOCK)
 
 pads.update(0, g.CONNECTED | g.ANALOG, 77, 0, g.CROSS | g.L2 | g.UP, 255, 0, 130, 128)
 got = events(fd)

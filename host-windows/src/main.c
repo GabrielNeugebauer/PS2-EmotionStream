@@ -167,7 +167,7 @@ static void refresh(void)
 		set_text(s_status, text);
 	} else if (ticks % 50 == 0) {
 		own_address(address, 64);
-		swprintf(text, 256, L"Ready. Start PS2-Cloud-gaming on the console and choose this PC.\nAddress of this PC: %ls", address);
+		swprintf(text, 256, L"Ready. Start PS2-EmotionStream on the console and choose this PC.\nAddress of this PC: %ls", address);
 		set_text(s_status, text);
 	}
 	for (i = 0; i < 2; i++)
@@ -305,7 +305,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 
 static int run_window(enum source source, int audio, const char *bind_to)
 {
-	WNDCLASSW class = {.lpfnWndProc = window_proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"PS2CloudGaming",
+	WNDCLASSW class = {.lpfnWndProc = window_proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"PS2EmotionStream",
 			   .hbrBackground = GetSysColorBrush(COLOR_WINDOW), .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW),
 			   .hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
 	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -317,12 +317,12 @@ static int run_window(enum source source, int audio, const char *bind_to)
 	r = (RECT){0, 0, px(600), px(460)};
 	AdjustWindowRectExForDpi(&r, style, FALSE, 0, s_dpi);
 	RegisterClassW(&class);
-	s_window = CreateWindowExW(0, class.lpszClassName, L"PS2-Cloud-gaming", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+	s_window = CreateWindowExW(0, class.lpszClassName, L"PS2-EmotionStream", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
 				   r.bottom - r.top, NULL, NULL, class.hInstance, NULL);
 	create_controls();
 	error = server_start(source, audio, bind_to);
 	if (error) {
-		MessageBoxA(NULL, error, "PS2-Cloud-gaming", MB_ICONERROR);
+		MessageBoxA(NULL, error, "PS2-EmotionStream", MB_ICONERROR);
 		return 1;
 	}
 	log_line("Listening on UDP port %d. If Windows Firewall asks, allow access on private networks.", PM_PORT);

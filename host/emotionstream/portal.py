@@ -65,7 +65,7 @@ class ScreenCast:
         return fds.get(reply.unpack()[0])
 
     def _token(self):
-        return f"ps2cloud{next(_tokens)}"
+        return f"emotionstream{next(_tokens)}"
 
     def _request(self, method, signature, args, options):
         """Portal calls answer through a signal on a request object."""

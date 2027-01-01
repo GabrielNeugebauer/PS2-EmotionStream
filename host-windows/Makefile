@@ -7,7 +7,7 @@ MINGW = $(abspath $(T))/llvm-mingw
 FFMPEG = $(abspath $(T))/ffmpeg-win
 PREFIX = $(MINGW)/bin/x86_64-w64-mingw32-
 
-EXE = PS2-Cloud-gaming-Host.exe
+EXE = PS2-EmotionStream-Host.exe
 OBJS = $(addprefix build/,main.o server.o video.o capture.o audio.o input.o config.o sha256.o ViGEmClient.o app.o)
 CFLAGS = -O2 -g0 -std=gnu11 -Wall -Wextra -D_WIN32_WINNT=0x0A00 -Isrc -I../client/src -Ivendor/ViGEmClient/include -I$(FFMPEG)/include -MMD -MP
 LIBS = -L$(FFMPEG)/lib -lavcodec -lswscale -lavutil -lws2_32 -liphlpapi -lbcrypt -lole32 -luuid -ld3d11 -ldxgi -ldxguid \

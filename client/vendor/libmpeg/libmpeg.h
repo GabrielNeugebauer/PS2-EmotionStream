@@ -60,7 +60,7 @@ extern "C" {
 extern void MPEG_Initialize(int (*apDataCB)(void *userdata), void *apDataCBParam, void *(*apInitCB)(void *userdata, MPEGSequenceInfo *si), void *apInitCBParam, s64 *apCurPTS);
 extern void MPEG_Destroy    ( void );
 
-/* PS2-Cloud-gaming additions. MPEG_Picture() returns the previous picture so that
+/* PS2-EmotionStream additions. MPEG_Picture() returns the previous picture so that
    B-pictures can be reordered, which costs one frame of latency. These decode
    exactly one access unit and return that same picture; B-pictures and field
    pictures are not supported. */

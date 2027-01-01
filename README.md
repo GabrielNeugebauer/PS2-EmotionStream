@@ -1,4 +1,4 @@
-# PS2-Cloud-gaming
+# PS2-EmotionStream
 
 Play your PC's games on a PlayStation 2. The PC captures its screen and sound
 and sends them over the network; the PS2 decodes the video with its MPEG-2
@@ -23,7 +23,7 @@ has not been used with a console or on Windows 10/11 yet. See
 
 ## Set up the PC: Windows
 
-1. Copy `PS2-Cloud-gaming-Host.exe` to the PC and start it. Nothing needs to be
+1. Copy `PS2-EmotionStream-Host.exe` to the PC and start it. Nothing needs to be
    installed. It is not signed, so Windows SmartScreen warns about it: "More
    info", then "Run anyway".
 2. Allow it on private networks when Windows Firewall asks.
@@ -44,14 +44,14 @@ administrator too.
 
     sudo apt install python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-libav \
         gstreamer1.0-plugins-good gstreamer1.0-pipewire gstreamer1.0-pulseaudio
-    ./host/ps2cloud-host
+    ./host/emotionstream-host
 
 On Wayland the desktop asks which screen to share the first time you stream.
 If a firewall is on, allow UDP port 48100: `sudo ufw allow 48100/udp`.
 
 ## Set up the PS2
 
-[Build](docs/BUILDING.md) `client/ps2cloud.elf`, copy it to a USB stick and
+[Build](docs/BUILDING.md) `client/emotionstream.elf`, copy it to a USB stick and
 start it with wLaunchELF or any other launcher. Pick your PC, then type the PIN
 from the TV into the host's window (Windows) or terminal (Linux). That is only needed once;
 settings are kept on the memory card.
@@ -98,7 +98,7 @@ On Linux, games and programs can be added to the PS2's list in
 - Select + L1 + R1 + Square during a stream shows what the PS2 reads next to
   what the PC says it received.
 - On the PC, the Windows window shows the buttons live. On Linux, start
-  `ps2cloud-host --show-input`.
+  `emotionstream-host --show-input`.
 
 ## Input on Linux
 
@@ -107,7 +107,7 @@ input is off, your user may not open that file. Most desktops allow it; if
 yours does not:
 
     echo 'KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"' |
-        sudo tee /etc/udev/rules.d/60-ps2cloud.rules
+        sudo tee /etc/udev/rules.d/60-emotionstream.rules
     sudo udevadm control --reload && sudo udevadm trigger /dev/uinput
 
 ## Security

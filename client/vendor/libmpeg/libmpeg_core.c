@@ -291,7 +291,7 @@ int _MPEG_CSCImage(void *source, void *dest, int mbcount)
 
     *R_EE_D4_QWC = (mbc * sizeof(_MPEGMacroBlock8)) >> 4;
     *R_EE_D3_QWC = (mbc * RGBA32_BLOCK_SIZE) >> 4;
-    /* PS2-Cloud-gaming: raise the flag before starting. The interrupt handler
+    /* PS2-EmotionStream: raise the flag before starting. The interrupt handler
        clears it, and could otherwise run first and leave it stuck at 1. */
     WRITE_ONCE(s_CSCFlag, 1);
     EnableDmac(3);
@@ -304,7 +304,7 @@ int _MPEG_CSCImage(void *source, void *dest, int mbcount)
     return mbc;
 }
 
-/* PS2-Cloud-gaming: drop whatever is left of the previous access unit, so each
+/* PS2-EmotionStream: drop whatever is left of the previous access unit, so each
    one starts from an empty FIFO and an error never outlives its frame. */
 void _MPEG_ResetInput(void)
 {
@@ -336,7 +336,7 @@ void _MPEG_ResetInput(void)
     *s_pEOF        = 0;
 }
 
-/* PS2-Cloud-gaming: give up on a command that never completes. */
+/* PS2-EmotionStream: give up on a command that never completes. */
 #define IPU_SPIN_LIMIT 2000000
 
 static void _ipu_give_up(void)
@@ -410,7 +410,7 @@ static void _ipu_sync_busy(void)
     }
 }
 
-/* PS2-Cloud-gaming: every read of an IPU register stalls the CPU for dozens of
+/* PS2-EmotionStream: every read of an IPU register stalls the CPU for dozens of
    cycles, and these two run about ten times per macroblock. As in the original
    assembly of Simple Media System, look at the FIFO and the DMA channel only
    while the IPU is really busy. */
