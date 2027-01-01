@@ -7,6 +7,13 @@
 
 #include "proto.h"
 
+/* A time to remember, where 0 means never. Rounded down: a time in the future
+   would look like one long ago. */
+static inline uint32_t stamp(uint32_t ms)
+{
+	return (ms - 1) | 1;
+}
+
 #define RX_SLOTS 6
 #define RX_FRAME_MAX (PM_MAX_FRAGS * PM_VIDEO_PAYLOAD)
 #define RX_SLOT_BYTES (RX_FRAME_MAX + 64) /* room for alignment padding */

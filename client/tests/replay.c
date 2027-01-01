@@ -12,6 +12,7 @@
 #include <string.h>
 #include <timer.h>
 
+#include "../src/net.h"
 #include "../src/pad.h"
 #include "../src/save.h"
 #include "../src/session.h"
@@ -100,7 +101,7 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 /* How many packets have been sent but not read, as if this was a real network.
    On the console, more than 64 freeze it (see net_listen()). */
 #define BUFFERS 64
-static int s_worst, s_reports;
+static int s_worst, s_reports, s_direct;
 static char s_report[108];
 static void check_unread(void)
 {
@@ -205,7 +206,7 @@ static int next_packet(u8 *out)
 ssize_t __wrap_recvfrom(int fd, void *buf, size_t size, int flags, struct sockaddr *a, socklen_t *l)
 {
 	struct sockaddr_in *from = (void *)a;
-
+	static u32 turn;
 	int n;
 
 	(void)fd, (void)size, (void)l;
@@ -214,6 +215,24 @@ ssize_t __wrap_recvfrom(int fd, void *buf, size_t size, int flags, struct sockad
 		check_unread();
 		n = next_packet(buf);
 		from->sin_addr.s_addr = s_from;
+		if (n > 0 && ++turn % 8) { /* most come straight from the driver */
+			static u8 e[42 + PM_MAX_PACKET + 4] __attribute__((aligned(64)));
+			memset(e, 0, 42);
+			e[12] = 8;
+			e[14] = 0x45;
+			e[23] = 17;
+			memcpy(e + 26, &s_from, 4);
+			memcpy(e + 34, &from->sin_port, 2);
+			e[36] = 0xc1;
+			e[37] = 0x23;
+			e[38] = (n + 8) >> 8;
+			e[39] = n + 8;
+			memcpy(e + 42, buf, n);
+			if (net_frame(e, n + 42)) {
+				s_direct++;
+				continue;
+			}
+		}
 		if (n >= 0 || flags & MSG_DONTWAIT)
 			return n;
 		DelayThread(1000);
@@ -315,6 +334,13 @@ int __wrap_net_link_up(void) { return 1; }
 u32 __wrap_net_address(void) { return 10 | 20u << 24; }
 void __wrap_net_mac(u8 mac[6]) { memcpy(mac, "\x00\x04\x1f\x12\x34\x56", 6); }
 int __wrap_session_socket(void) { return 3; }
+int __wrap_bind(int s, const struct sockaddr *a, socklen_t l) { (void)s, (void)a, (void)l; return 0; }
+int __wrap_getsockname(int s, struct sockaddr *a, socklen_t *l)
+{
+	(void)s, (void)l;
+	((struct sockaddr_in *)a)->sin_port = htons(0xc123);
+	return 0;
+}
 
 /* The emulator decodes far quicker than the console. Take the time the real one
    might need, so that some sizes are too much for it. */
@@ -340,11 +366,11 @@ int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *s
 {
 	static struct ui_item shown[14];
 	static int round, visits;
-	char text[40];
+	char text[64];
 	int i, want = UI_BACK;
 
 	(void)frames;
-	snprintf(text, sizeof(text), "%d.%d unread %d%s", round, visits, s_worst, s_worst > BUFFERS ? " FROZEN" : "");
+	snprintf(text, sizeof(text), "%d.%d direct %d unread %d%s", round, visits, s_direct, s_worst, s_worst > BUFFERS ? " FROZEN" : "");
 	if (!strncmp(title, "Choose", 6)) {
 		/* a stream, the speed test, back; and the other way around */
 		int step = (visits++ + round) % 2;

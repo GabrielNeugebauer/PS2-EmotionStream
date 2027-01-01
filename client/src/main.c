@@ -235,7 +235,8 @@ static void describe_input(struct ui_overlay *o)
 	o->color[o->n] = COL_BAD;
 	if (!s_session.status_ms) {
 		snprintf(LINE(o), "PC: no reply about input yet");
-	} else if (plat_ms() - s_session.status_ms > 1500) {
+	} else if ((s32)(plat_ms() - s_session.status_ms) > 1500) {
+		/* signed: another thread may set it after the time was read */
 		snprintf(LINE(o), "PC: input is not arriving!");
 	} else if (st->flags & PM_STATUS_NO_DRIVER && !(st->flags & PM_STATUS_MOUSE(port))) {
 		snprintf(LINE(o), "PC: ViGEmBus driver not installed");
@@ -602,10 +603,13 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	if (s_quit)
 		return -1;
 	decode_alone(&alone);
-	snprintf(t->details, sizeof(t->details), "%dx%d without network: %lu us (wait %lu cpu %lu csc %lu rest %lu)",
-		 cfg.width, cfg.height, UL(average_us(alone.decode, alone.shown)), UL(average_us(alone.wait, alone.shown)),
-		 UL(average_us(alone.motion, alone.shown)), UL(average_us(alone.color, alone.shown)),
-		 UL(average_us(alone.decode - alone.wait - alone.motion - alone.color, alone.shown)));
+	/* wait, motion, color and the rest of `alone` */
+	snprintf(t->details, sizeof(t->details), "%dx%d@%d: %lu us, alone %lu (%lu %lu %lu %lu), %lu/%lu, lost %lu: %s",
+		 cfg.width, cfg.height, cfg.fps, UL(t->us), UL(average_us(alone.decode, alone.shown)),
+		 UL(average_us(alone.wait, alone.shown)), UL(average_us(alone.motion, alone.shown)),
+		 UL(average_us(alone.color, alone.shown)),
+		 UL(average_us(alone.decode - alone.wait - alone.motion - alone.color, alone.shown)),
+		 UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
 	return r == SESSION_OK ? t->ok : -1;

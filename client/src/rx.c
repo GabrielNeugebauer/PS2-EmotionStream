@@ -143,7 +143,7 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now)
 	if (rx->need_idr) {
 		if (rx->idr_ms && now - rx->idr_ms < IDR_REPEAT_MS)
 			return 0;
-		rx->idr_ms = now | 1;
+		rx->idr_ms = stamp(now);
 		n->frame = rx->next;
 		n->flags = PM_NACK_IDR;
 		memset(n->missing, 0, sizeof(n->missing));
@@ -191,7 +191,7 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now)
 	if (!n->flags)
 		return 0;
 	n->flags = 0;
-	s->nack_ms = now | 1;
+	s->nack_ms = stamp(now);
 	return 1;
 }
 
