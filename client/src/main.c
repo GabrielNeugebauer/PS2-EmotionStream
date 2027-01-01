@@ -820,6 +820,7 @@ static void main_menu(int have_net)
 		}
 		strcpy(it[n++].label, "Test controllers");
 		strcpy(it[n++].label, "Settings");
+		strcpy(it[n++].label, "Credits");
 		strcpy(it[n++].label, "Exit");
 
 		if (have_net) {
@@ -850,6 +851,11 @@ static void main_menu(int have_net)
 		} else if (r == 3) {
 			settings();
 			searched = 0;
+		} else if (r == 4) {
+			ui_message("Credits", "PS2-EmotionStream\n"
+				   "Developed by @GabrielNeugebauer\n"
+				   "\n"
+				   "Uses libmpeg by Eugene Plotnikov and ps2sdk by the ps2dev community.");
 		} else {
 			return;
 		}

@@ -19,7 +19,8 @@ def read_pins(server):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="emotionstream", description="Stream this PC to a PlayStation 2.")
+    parser = argparse.ArgumentParser(prog="emotionstream", description="Stream this PC to a PlayStation 2.",
+                                     epilog="Developed by @GabrielNeugebauer")
     parser.add_argument("--source", choices=["auto", "portal", "x11", "test"], default="auto",
                         help="where the picture comes from (default: portal on Wayland, else x11)")
     parser.add_argument("--no-audio", action="store_true", help="never send sound")

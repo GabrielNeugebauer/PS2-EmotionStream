@@ -119,6 +119,10 @@ is signed. Video and sound are **not encrypted**, and neither is the key sent
 while pairing. Use it on a network you trust, and do not forward the port to
 the internet.
 
+## Credits
+
+Developed by [@GabrielNeugebauer](https://github.com/GabrielNeugebauer).
+
 ## Licence
 
 MIT, except `client/vendor/libmpeg` (AFL 2.0, from ps2sdk). The Windows program

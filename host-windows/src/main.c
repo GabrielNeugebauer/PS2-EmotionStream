@@ -248,6 +248,7 @@ static void create_controls(void)
 	child(L"BUTTON", L"Copy log", WS_VISIBLE | WS_TABSTOP, ID_COPY, 482, 223, 102, 26);
 	s_log = child(L"EDIT", L"", WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, ID_LOG, 16, 260, 568, 184);
 	SendMessageW(s_log, EM_SETLIMITTEXT, 0, 0);
+	child(L"STATIC", L"Developed by @GabrielNeugebauer", WS_VISIBLE | SS_NOPREFIX, 0, 16, 452, 568, 20);
 	fill_monitors();
 }
 
@@ -314,7 +315,7 @@ static int run_window(enum source source, int audio, const char *bind_to)
 	MSG msg;
 
 	s_dpi = GetDpiForSystem();
-	r = (RECT){0, 0, px(600), px(460)};
+	r = (RECT){0, 0, px(600), px(480)};
 	AdjustWindowRectExForDpi(&r, style, FALSE, 0, s_dpi);
 	RegisterClassW(&class);
 	s_window = CreateWindowExW(0, class.lpszClassName, L"PS2-EmotionStream", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
