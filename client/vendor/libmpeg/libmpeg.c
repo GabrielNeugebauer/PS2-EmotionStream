@@ -37,13 +37,6 @@ static void (*ChromaOp[8])(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, 
     _MPEG_put_chroma, _MPEG_put_chroma_X, _MPEG_put_chroma_Y, _MPEG_put_chroma_XY,
     _MPEG_avg_chroma, _MPEG_avg_chroma_X, _MPEG_avg_chroma_Y, _MPEG_avg_chroma_XY};
 
-static void (*PutBlockOp[3])(_MPEGMotions *arg0) = {
-    _MPEG_put_block_il, _MPEG_put_block_fr, _MPEG_put_block_fl};
-
-static void (*AddBlockOp[2][2])(_MPEGMotions *arg0) = {
-    {_MPEG_add_block_frfr, _MPEG_add_block_frfl},
-    {_MPEG_add_block_ilfl, _MPEG_add_block_ilfl}};
-
 static float s_FrameRate[16] = {
     0.0F, ((23.0F * 1000.0F) / 1001.0F),
     24.0F, 25.0F, ((30.0F * 1000.0F) / 1001.0F),
@@ -74,13 +67,6 @@ static void _ext_pic_ssc(void);
 static void _ext_pic_tsc(void);
 static void _xtra_bitinf(void);
 
-static int _get_next_picture(void *apData, s64 *apPTS);
-static int _get_first_picture(void *apData, s64 *apPTS);
-
-int (*MPEG_Picture)(void *apData, s64 *apPTS);
-
-static void (*DoMC)(void);
-
 static void _mpeg12_picture_data(void);
 static int _mpeg12_slice(int aMBAMax);
 static int _mpeg12_dec_mb(int *apMBType, int *apMotionType, int aPMV[2][2][2], int aMVFS[2][2], int aDMVector[2]);
@@ -106,20 +92,15 @@ void MPEG_Initialize(
     s_MPEG12Ctx.m_SI.m_VideoFmt  = MPEG_VIDEO_FORMAT_UNSPEC;
     s_MPEG12Ctx.m_fMPEG2         = 0;
 
-    s_MPEG12Ctx.m_MC[0].m_pSPRBlk = (void *)0x70000000;
-    s_MPEG12Ctx.m_MC[0].m_pSPRRes = (void *)0x70000300;
-    s_MPEG12Ctx.m_MC[0].m_pSPRMC  = (void *)0x70000600;
-    s_MPEG12Ctx.m_MC[1].m_pSPRBlk = (void *)0x70001E00;
-    s_MPEG12Ctx.m_MC[1].m_pSPRRes = (void *)0x70002100;
-    s_MPEG12Ctx.m_MC[1].m_pSPRMC  = (void *)0x70002400;
+    for (int i = 0; i < MC_SLOTS; i++) {
+        _MPEGMotions *lpMotions = &s_MPEG12Ctx.m_MC[i];
 
-    MPEG_Picture = _get_first_picture;
-}
-
-void MPEG_Destroy(void)
-{
-    _destroy_seq();
-    _MPEG_Destroy();
+        lpMotions->m_pSPRBlk    = MC_SPR(i, MC_SPR_BLK);
+        lpMotions->m_pSPRMC     = MC_SPR(i, MC_SPR_REF);
+        lpMotions->m_pMBDstY    = MC_SPR(i, MC_SPR_OUT);
+        lpMotions->m_pMBDstCbCr = MC_SPR(i, MC_SPR_OUT + 256);
+        lpMotions->m_pSPRRes    = MC_SPR_RES;
+    }
 }
 
 void MPEG_BeginAccessUnit(void)
@@ -129,6 +110,7 @@ void MPEG_BeginAccessUnit(void)
 
 /* PS2-EmotionStream: where the time goes, in CPU cycles. */
 static MPEGTimes s_Times;
+static int s_SkipMotion;
 
 static inline u32 _cycles(void)
 {
@@ -140,6 +122,11 @@ static inline u32 _cycles(void)
 const MPEGTimes *MPEG_LastTimes(void)
 {
     return &s_Times;
+}
+
+void MPEG_SkipMotion(int afSkip)
+{
+    s_SkipMotion = afSkip;
 }
 
 const void *MPEG_Frame(int afNext)
@@ -158,7 +145,7 @@ int MPEG_DecodeAccessUnit(void)
         return 0;
     if (s_MPEG12Ctx.m_PictCodingType != _MPEG_PT_I && s_MPEG12Ctx.m_PictCodingType != _MPEG_PT_P)
         return 0;
-    if (s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME && s_MPEG12Ctx.m_fMPEG2)
+    if ((s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME || !s_MPEG12Ctx.m_fFPFrmDCT) && s_MPEG12Ctx.m_fMPEG2)
         return 0;
     if (((s_MPEG12Ctx.m_SI.m_Width + 15) >> 4) != s_MPEG12Ctx.m_MBWidth ||
         ((s_MPEG12Ctx.m_SI.m_Height + 15) >> 4) != s_MPEG12Ctx.m_MBHeight || !s_MPEG12Ctx.m_pFrameArena) {
@@ -212,7 +199,7 @@ static void *_init_seq(void)
 
         s_MPEG12Ctx.m_MBCount = s_MPEG12Ctx.m_MBWidth * s_MPEG12Ctx.m_MBHeight;
 
-        lAllocSize = (lSize * 3) + (s_MPEG12Ctx.m_MBCount * sizeof(_MPEGMBXY));
+        lAllocSize = (lSize * 2) + (s_MPEG12Ctx.m_MBCount * sizeof(_MPEGMBXY));
 
         pA = memalign(64, lAllocSize);
         if (!pA) {
@@ -230,8 +217,6 @@ static void *_init_seq(void)
         pA += lSize;
         s_MPEG12Ctx.m_pBckFrame = (_MPEGMacroBlock8 *)pA;
         pA += lSize;
-        s_MPEG12Ctx.m_pAuxFrame = (_MPEGMacroBlock8 *)pA;
-        pA += lSize;
         s_MPEG12Ctx.m_pMBXY = (_MPEGMBXY *)pA;
 
         for (i = 0; i < s_MPEG12Ctx.m_MBCount; ++i) {
@@ -245,12 +230,9 @@ static void *_init_seq(void)
 
 static void _destroy_seq(void)
 {
-    MPEG_Picture = _get_first_picture;
-
     if (s_MPEG12Ctx.m_pFrameArena) {
         free(s_MPEG12Ctx.m_pFrameArena);
         s_MPEG12Ctx.m_pFrameArena = NULL;
-        s_MPEG12Ctx.m_pAuxFrame = NULL;
         s_MPEG12Ctx.m_pBckFrame = NULL;
         s_MPEG12Ctx.m_pFwdFrame = NULL;
         s_MPEG12Ctx.m_pMBXY     = NULL;
@@ -282,7 +264,6 @@ static int _get_hdr(void)
                 _pic_header();
                 return 1;
             case _MPEG_CODE_SEQ_END:
-                MPEG_Picture = _get_first_picture;
                 return 0;
         }
     }
@@ -592,135 +573,66 @@ static void _xtra_bitinf(void)
         _MPEG_GetBits(8);
 }
 
-static int _get_first_picture(void *apData, s64 *apPTS)
+/* PS2-EmotionStream: finishes the oldest macroblock. It must be complete, apart
+   from the reference. */
+static void _mc_run(void)
 {
-    int retVal = _get_hdr();
+    _MPEGMotions *lpMotions = &s_MPEG12Ctx.m_MC[s_MPEG12Ctx.m_MCFirst];
 
-    if (retVal) {
-        s_MPEG12Ctx.m_SI.m_FrameCnt = 0;
-
-        apData = _init_seq();
-        _mpeg12_picture_data();
-
-        if (s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME)
-            s_MPEG12Ctx.m_fSecField ^= 1;
-
-        MPEG_Picture = _get_next_picture;
-
-        if (!s_MPEG12Ctx.m_fSecField)
-            ++s_MPEG12Ctx.m_SI.m_FrameCnt;
-
-        retVal = _get_next_picture(apData, apPTS);
+    if (s_MPEG12Ctx.m_pRefMotions == lpMotions) {
+        _dma_to_spr_wait();
+        s_MPEG12Ctx.m_pRefMotions = NULL;
     }
-
-    return retVal;
+    if (!s_SkipMotion) {
+        if (lpMotions->m_nMotions)
+            _MPEG_do_mc(&lpMotions->m_Motion);
+        if (lpMotions->BlockOp)
+            lpMotions->BlockOp(lpMotions);
+        _dma_from_spr(lpMotions->m_pMBDstY, lpMotions->m_pDst);
+    }
+    if (++s_MPEG12Ctx.m_MCFirst == MC_SLOTS)
+        s_MPEG12Ctx.m_MCFirst = 0;
+    --s_MPEG12Ctx.m_MCCount;
 }
 
-static int _get_next_picture(void *apData, s64 *apPTS)
+/* PS2-EmotionStream: while the IPU is busy with the newest macroblock, the CPU
+   catches up with the others. But once the IPU is done, it gets something to do
+   first: it is often the slower one, and there is room for some to wait. */
+static inline void _mc_catch_up(void)
 {
-    int retVal;
+    int lReady = s_MPEG12Ctx.m_MCCount - s_BDECPending;
+    u32 lTime  = _cycles();
 
-    while (1) {
-        if ((retVal = _get_hdr())) {
-            int lfPic = 0;
-
-            _mpeg12_picture_data();
-
-            if ((s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME || s_MPEG12Ctx.m_fSecField) && s_MPEG12Ctx.m_SI.m_FrameCnt) {
-                void *lpData;
-
-                if (s_MPEG12Ctx.m_PictCodingType == _MPEG_PT_B) {
-                    lpData = s_MPEG12Ctx.m_pAuxFrame;
-                    *apPTS = s_MPEG12Ctx.m_AuxPTS;
-                } else {
-                    lpData = s_MPEG12Ctx.m_pFwdFrame;
-                    *apPTS = s_MPEG12Ctx.m_FwdPTS;
-                }
-
-                lfPic = _MPEG_CSCImage(lpData, apData, s_MPEG12Ctx.m_MBCount);
-            }
-
-            if (s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME)
-                s_MPEG12Ctx.m_fSecField ^= 1;
-
-            if (!s_MPEG12Ctx.m_fSecField)
-                ++s_MPEG12Ctx.m_SI.m_FrameCnt;
-
-            if (lfPic)
-                break;
-        } else {
-            break;
-        }
+    while (lReady > 0 && (s_MPEG12Ctx.m_MCCount == MC_SLOTS || _ipu_busy_with_block())) {
+        _mc_run();
+        --lReady;
     }
-
-    return retVal;
-}
-
-static void _mpeg12_do_next_mc(void)
-{
-    _MPEGMotions *lpMotions = &s_MPEG12Ctx.m_MC[!s_MPEG12Ctx.m_CurMC];
-    _MPEGMotion *lpMotion   = &lpMotions->m_Motion[0];
-
-    while (lpMotion->MC_Luma) {
-        _MPEG_do_mc(lpMotion);
-        ++lpMotion;
-    }
-
-    lpMotions->BlockOp(lpMotions);
-}
-
-static void _mpeg12_do_first_mc(void)
-{
-    DoMC = _mpeg12_do_next_mc;
+    s_Times.m_Motion += _cycles() - lTime;
 }
 
 /* Decode all macroblocks of the current picture */
 static void _mpeg12_picture_data(void)
 {
     int lMBAMax = s_MPEG12Ctx.m_MBWidth * s_MPEG12Ctx.m_MBHeight;
-    _MPEGMacroBlock8 *lpMB;
+    _MPEGMacroBlock8 *lpMB = s_MPEG12Ctx.m_pFwdFrame;
+    u32 lTime;
 
-    if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME && s_MPEG12Ctx.m_fSecField)
-        s_MPEG12Ctx.m_fSecField = 0;
+    s_MPEG12Ctx.m_pFwdFrame = s_MPEG12Ctx.m_pBckFrame;
+    s_MPEG12Ctx.m_pBckFrame = lpMB;
+    s_MPEG12Ctx.m_pCurFrame = lpMB;
 
-    if (s_MPEG12Ctx.m_PictCodingType == _MPEG_PT_B) {
-        s_MPEG12Ctx.m_pCurFrame = s_MPEG12Ctx.m_pAuxFrame;
-        s_MPEG12Ctx.m_AuxPTS    = *s_pCurPTS;
-    } else {
-        s64 lPTS;
-
-        if (!s_MPEG12Ctx.m_fSecField) {
-            lpMB                    = s_MPEG12Ctx.m_pFwdFrame;
-            lPTS                    = s_MPEG12Ctx.m_FwdPTS;
-            s_MPEG12Ctx.m_pFwdFrame = s_MPEG12Ctx.m_pBckFrame;
-            s_MPEG12Ctx.m_FwdPTS    = s_MPEG12Ctx.m_BckPTS;
-            s_MPEG12Ctx.m_pBckFrame = lpMB;
-            s_MPEG12Ctx.m_BckPTS    = lPTS;
-        }
-
-        s_MPEG12Ctx.m_pCurFrame = s_MPEG12Ctx.m_pBckFrame;
-        s_MPEG12Ctx.m_BckPTS    = *s_pCurPTS;
-    }
-
-    s_MPEG12Ctx.m_pCurFrameY    = (unsigned char *)s_MPEG12Ctx.m_pCurFrame;
-    s_MPEG12Ctx.m_pCurFrameCbCr = (unsigned char *)s_MPEG12Ctx.m_pCurFrame + 256;
-    if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_BOTTOM_FIELD) {
-        s_MPEG12Ctx.m_pCurFrameY += 16;
-        s_MPEG12Ctx.m_pCurFrameCbCr += 8;
-    }
-
-    if (s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME)
-        lMBAMax >>= 1;
-
-    s_MPEG12Ctx.m_CurMC = 0;
-
-    DoMC = _mpeg12_do_first_mc;
+    s_MPEG12Ctx.m_MCFirst = s_MPEG12Ctx.m_MCCount = 0;
+    s_MPEG12Ctx.m_pRefMotions = NULL;
 
     while (_mpeg12_slice(lMBAMax) >= 0)
         ;
 
     _MPEG_WaitBDEC();
-    DoMC();
+    lTime = _cycles();
+    while (s_MPEG12Ctx.m_MCCount)
+        _mc_run();
+    _dma_from_spr_wait();
+    s_Times.m_Motion += _cycles() - lTime;
 }
 
 /* calculate motion vector component */
@@ -745,34 +657,6 @@ static void _mpeg12_decode_motion_vector(int *apPred, int aRSize, int aMotionCod
     }
 
     *apPred = aFullPelVector ? lVec << 1 : lVec;
-}
-
-/* ISO/IEC 13818-2 section 7.6.3.6: Dual prime additional arithmetic */
-static void _mpeg12_dual_prime_vector(int aDMV[][2], const int *apDMVector, int aMVX, int aMVY)
-{
-    if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME) {
-        if (s_MPEG12Ctx.m_fTopFF) {
-            aDMV[0][0] = ((aMVX + (aMVX > 0)) >> 1) + apDMVector[0];
-            aDMV[0][1] = ((aMVY + (aMVY > 0)) >> 1) + apDMVector[1] - 1;
-
-            aDMV[1][0] = ((3 * aMVX + (aMVX > 0)) >> 1) + apDMVector[0];
-            aDMV[1][1] = ((3 * aMVY + (aMVY > 0)) >> 1) + apDMVector[1] + 1;
-        } else {
-            aDMV[0][0] = ((3 * aMVX + (aMVX > 0)) >> 1) + apDMVector[0];
-            aDMV[0][1] = ((3 * aMVY + (aMVY > 0)) >> 1) + apDMVector[1] - 1;
-
-            aDMV[1][0] = ((aMVX + (aMVX > 0)) >> 1) + apDMVector[0];
-            aDMV[1][1] = ((aMVY + (aMVY > 0)) >> 1) + apDMVector[1] + 1;
-        }
-    } else {
-        aDMV[0][0] = ((aMVX + (aMVX > 0)) >> 1) + apDMVector[0];
-        aDMV[0][1] = ((aMVY + (aMVY > 0)) >> 1) + apDMVector[1];
-
-        if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_TOP_FIELD)
-            --aDMV[0][1];
-        else
-            ++aDMV[0][1];
-    }
 }
 
 /* get and decode motion vector and differential motion vector
@@ -939,11 +823,9 @@ static int _mpeg12_dec_mb(
     return 1;
 }
 
-static void _mpeg12_get_ref(_MPEGMacroBlock8 *apMBSrc, int aX, int anY,
-                            int aDX, int aDY, int aH, int aFSrc, int aFDst, int afAvg)
+/* PS2-EmotionStream: only whole macroblocks of P pictures are left of this. */
+static void _mpeg12_get_ref(_MPEGMotions *apMotions, int aX, int anY, int aDX, int aDY, int afResidual)
 {
-
-    int lfInt             = (aH & 8) >> 3;
     int lDXY              = ((aDY & 1) << 1) | (aDX & 1);
     /* PS2-EmotionStream: ISO/IEC 13818-2 section 7.6.3.7: the vector for the
        chrominance is half of this one, rounded towards zero. It was rounded down,
@@ -953,12 +835,11 @@ static void _mpeg12_get_ref(_MPEGMacroBlock8 *apMBSrc, int aX, int anY,
     int lUVY              = aDY / 2;
     int lUVXY             = ((lUVY & 1) << 1) | (lUVX & 1);
     int lSrcX             = aX + (aDX >> 1);
-    int lSrcY             = ((anY + (aDY >> 1)) << lfInt) + aFSrc;
+    int lSrcY             = anY + (aDY >> 1);
     int lMBX              = lSrcX >> 4;
     int lMBY              = lSrcY >> 4;
-    _MPEGMotion *lpMotion = &s_MPEG12Ctx.m_pCurMotions->m_Motion[s_MPEG12Ctx.m_pCurMotions->m_nMotions++];
-
-    afAvg <<= 2;
+    _MPEGMotion *lpMotion = &apMotions->m_Motion;
+    void *lpSrc;
 
 #ifdef _EE
     __asm__ __volatile__(
@@ -977,162 +858,60 @@ static void _mpeg12_get_ref(_MPEGMacroBlock8 *apMBSrc, int aX, int anY,
     lMBY = MIN(MAX(lMBY, 0), s_MPEG12Ctx.m_MBWidth - 1);
 #endif
 
-    lpMotion->m_pSrc     = (unsigned char *)(apMBSrc + lMBX + lMBY * s_MPEG12Ctx.m_MBWidth);
-    lpMotion->m_pDstY    = (short *)(s_MPEG12Ctx.m_pCurMotions->m_pSPRRes + (aFDst << 5));
-    lpMotion->m_pDstCbCr = (short *)(s_MPEG12Ctx.m_pCurMotions->m_pSPRRes + 512 + (aFDst << 3));
-    lpMotion->m_X        = lSrcX & 0xF;
-    lpMotion->m_Y        = lSrcY & 0xF;
-    lpMotion->m_H        = aH;
-    lpMotion->m_fInt     = lfInt;
-    lpMotion->m_Field    = aFSrc;
+    lpSrc = s_MPEG12Ctx.m_pFwdFrame + lMBX + lMBY * s_MPEG12Ctx.m_MBWidth;
+    lSrcX &= 15;
+    lSrcY &= 15;
+    s_MPEG12Ctx.m_pRefMotions = apMotions;
+
+    if (!(lDXY | lUVXY | lSrcX | lSrcY)) {
+        if (!afResidual) {
+            /* Nothing but a copy, which the DMA can do alone. */
+            apMotions->m_nMotions = 0;
+            apMotions->BlockOp    = NULL;
+            _dma_from_spr_wait(); /* the last result from there */
+            _dma_to_spr(lpSrc, apMotions->m_pMBDstY, 0x18, 0);
+            return;
+        }
+        _dma_to_spr(lpSrc, apMotions->m_pSPRMC, 0x18, 0);
+    } else {
+        /* Without vertical motion there is no need for the lower half. */
+        _dma_to_spr(lpSrc, apMotions->m_pSPRMC, 0x30, lSrcY | (lDXY & 2) ? s_MPEG12Ctx.m_MBStride : 0);
+    }
+
+    apMotions->m_nMotions = 1;
+    lpMotion->m_pSrc     = apMotions->m_pSPRMC;
+    lpMotion->m_pDstY    = (short *)apMotions->m_pSPRRes;
+    lpMotion->m_pDstCbCr = (short *)(apMotions->m_pSPRRes + 512);
+    lpMotion->m_X        = lSrcX;
+    lpMotion->m_Y        = lSrcY;
+    lpMotion->m_H        = 16;
+    lpMotion->m_fInt     = 0;
+    lpMotion->m_Field    = 0;
     /* How much further right and down that is than half of m_X and m_Y: 0 or 1. */
     lpMotion->m_UVAddX   = (lUVX >> 1) - (aDX >> 2);
-    lpMotion->m_UVAddY   = ((lUVY >> 1) - (aDY >> 2)) << lfInt;
-    lpMotion->MC_Luma    = LumaOp[lDXY + afAvg];
-    lpMotion->MC_Chroma  = ChromaOp[lUVXY + afAvg];
-}
-
-static void _mpeg12_get_refs(int aBX, int aBY, int aMBType, int aMotionType, int aPMV[2][2][2],
-                             int aMVFS[2][2], int aDMVector[2])
-{
-    int lfAdd = 0;
-
-    s_MPEG12Ctx.m_pCurMotions->m_nMotions = 0;
-
-    if ((aMBType & _MPEG_MBT_MOTION_FORWARD) ||
-        (s_MPEG12Ctx.m_PictCodingType == _MPEG_PT_P)) {
-
-        int lDMV[2][2];
-
-        if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME) {
-
-            if ((aMotionType == _MPEG_MC_FRAME) || !(aMBType & _MPEG_MBT_MOTION_FORWARD)) {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY, aPMV[0][0][0], aPMV[0][0][1],
-                                16, 0, 0, 0);
-            } else if (aMotionType == _MPEG_MC_FIELD) {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, aPMV[0][0][0], aPMV[0][0][1] >> 1,
-                                8, aMVFS[0][0], 0, 0);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, aPMV[1][0][0], aPMV[1][0][1] >> 1,
-                                8, aMVFS[1][0], 8, 0);
-            } else if (aMotionType == _MPEG_MC_DMV) {
-
-                _mpeg12_dual_prime_vector(lDMV, aDMVector, aPMV[0][0][0], aPMV[0][0][1] >> 1);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, aPMV[0][0][0], aPMV[0][0][1] >> 1,
-                                8, 0, 0, 0);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, lDMV[0][0], lDMV[0][1],
-                                8, 1, 0, 1);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, aPMV[0][0][0], aPMV[0][0][1] >> 1,
-                                8, 1, 8, 0);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY >> 1, lDMV[1][0], lDMV[1][1],
-                                8, 0, 8, 1);
-            }
-        } else {
-            int lCurField;
-            _MPEGMacroBlock8 *lpMBSrc;
-
-            lCurField = (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_BOTTOM_FIELD);
-            lpMBSrc   = (s_MPEG12Ctx.m_PictCodingType == _MPEG_PT_P) && s_MPEG12Ctx.m_fSecField && (lCurField != aMVFS[0][0]) ? s_MPEG12Ctx.m_pBckFrame : s_MPEG12Ctx.m_pFwdFrame;
-
-            if ((aMotionType == _MPEG_MC_FIELD) || !(aMBType & _MPEG_MBT_MOTION_FORWARD)) {
-                _mpeg12_get_ref(lpMBSrc, aBX, aBY, aPMV[0][0][0], aPMV[0][0][1], 8,
-                                aMVFS[0][0], 0, 0);
-                _mpeg12_get_ref(lpMBSrc, aBX, aBY + 8, aPMV[0][0][0], aPMV[0][0][1], 8,
-                                aMVFS[0][0], 8, 0);
-            } else if (aMotionType == _MPEG_MC_16X8) {
-                _mpeg12_get_ref(lpMBSrc, aBX, aBY, aPMV[0][0][0], aPMV[0][0][1], 8,
-                                aMVFS[0][0], 0, 0);
-
-                lpMBSrc = (s_MPEG12Ctx.m_PictCodingType == _MPEG_PT_P) &&
-                                  s_MPEG12Ctx.m_fSecField &&
-                                  (lCurField != aMVFS[1][0]) ?
-                              s_MPEG12Ctx.m_pBckFrame :
-                              s_MPEG12Ctx.m_pFwdFrame;
-                _mpeg12_get_ref(lpMBSrc, aBX, aBY + 8, aPMV[1][0][0], aPMV[1][0][1], 8,
-                                aMVFS[1][0], 8, 0);
-            } else if (aMotionType == _MPEG_MC_DMV) {
-                lpMBSrc = s_MPEG12Ctx.m_fSecField ? s_MPEG12Ctx.m_pBckFrame : s_MPEG12Ctx.m_pFwdFrame;
-                _mpeg12_dual_prime_vector(lDMV, aDMVector, aPMV[0][0][0], aPMV[0][0][1]);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pFwdFrame, aBX, aBY, aPMV[0][0][0], aPMV[0][0][1], 16,
-                                lCurField, 0, 0);
-                _mpeg12_get_ref(lpMBSrc, aBX, aBY, lDMV[0][0], lDMV[0][1], 16, !lCurField, 1, 1);
-            }
-        }
-
-        lfAdd = 1;
-    }
-
-    if (aMBType & _MPEG_MBT_MOTION_BACKWARD) {
-        if (s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME) {
-            if (aMotionType == _MPEG_MC_FRAME) {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY, aPMV[0][1][0], aPMV[0][1][1],
-                                16, 0, 0, lfAdd);
-            } else {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY >> 1, aPMV[0][1][0], aPMV[0][1][1] >> 1,
-                                8, aMVFS[0][1], 0, lfAdd);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY >> 1, aPMV[1][1][0], aPMV[1][1][1] >> 1,
-                                8, aMVFS[1][1], 8, lfAdd);
-            }
-        } else {
-            if (aMotionType == _MPEG_MC_FIELD) {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY, aPMV[0][1][0], aPMV[0][1][1], 8,
-                                aMVFS[0][1], 0, lfAdd);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY + 8, aPMV[0][1][0], aPMV[0][1][1], 8,
-                                aMVFS[0][1], 8, lfAdd);
-            } else if (aMotionType == _MPEG_MC_16X8) {
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY, aPMV[0][1][0], aPMV[0][1][1],
-                                8, aMVFS[0][1], 0, lfAdd);
-                _mpeg12_get_ref(s_MPEG12Ctx.m_pBckFrame, aBX, aBY + 8, aPMV[1][1][0], aPMV[1][1][1],
-                                8, aMVFS[1][1], 8, lfAdd);
-            }
-        }
-    }
-
-    _MPEG_dma_ref_image((_MPEGMacroBlock8 *)s_MPEG12Ctx.m_pCurMotions->m_pSPRMC,
-                        &s_MPEG12Ctx.m_pCurMotions->m_Motion[0],
-                        s_MPEG12Ctx.m_pCurMotions->m_nMotions, s_MPEG12Ctx.m_MBWidth);
+    lpMotion->m_UVAddY   = (lUVY >> 1) - (aDY >> 2);
+    lpMotion->MC_Luma    = LumaOp[lDXY];
+    lpMotion->MC_Chroma  = ChromaOp[lUVXY];
 }
 
 /* Motion compensation */
-static void _mpeg2_mc(int aMBA, int aMBType, int aMotionType,
-                      int aPMV[2][2][2], int aMVFS[2][2],
-                      int aDMVector[2], int aMBAI)
+static void _mpeg2_mc(int aMBA, int aMBType, int aPMV[2][2][2], int aMBAI)
 {
-    /* block x,y */
-    int lBX, lBY;
-    int lfField;
-    int lfIntra;
-    int lOffset;
-    int lfNoSkip;
-    int lfFiledMV;
+    _MPEGMotions *lpMotions = s_MPEG12Ctx.m_pCurMotions;
+    int lfResidual          = aMBAI == 1 && aMBType & _MPEG_MBT_PATTERN;
 
-    lBX       = s_MPEG12Ctx.m_pMBXY[aMBA].m_X;
-    lBY       = s_MPEG12Ctx.m_pMBXY[aMBA].m_Y;
-    lfField   = s_MPEG12Ctx.m_PictStruct != _MPEG_PS_FRAME;
-    lOffset   = (lBY * (s_MPEG12Ctx.m_MBWidth << lfField) + lBX) * sizeof(_MPEGMacroBlock8);
-    lfIntra   = aMBType & _MPEG_MBT_INTRA;
-    lfNoSkip  = aMBAI == 1;
-    lfFiledMV = aMotionType & _MPEG_MC_FIELD;
+    lpMotions->m_pDst = s_MPEG12Ctx.m_pCurFrame + aMBA;
 
-    s_MPEG12Ctx.m_pCurMotions->m_Stride     = s_MPEG12Ctx.m_MBStride;
-    s_MPEG12Ctx.m_pCurMotions->m_pMBDstY    = UNCACHED_SEG(s_MPEG12Ctx.m_pCurFrameY + lOffset);
-    s_MPEG12Ctx.m_pCurMotions->m_pMBDstCbCr = UNCACHED_SEG(s_MPEG12Ctx.m_pCurFrameCbCr + lOffset);
-
-    lBX <<= 4;
-    lBY <<= 4;
-
-    if (!lfIntra) {
-        _mpeg12_get_refs(lBX, lBY, aMBType, aMotionType, aPMV, aMVFS, aDMVector);
-        if (lfNoSkip && (aMBType & _MPEG_MBT_PATTERN))
-            s_MPEG12Ctx.m_pCurMotions->BlockOp = AddBlockOp[lfField][lfFiledMV];
-        else {
-            s_MPEG12Ctx.m_pCurMotions->m_pSrc  = s_MPEG12Ctx.m_pCurMotions->m_pSPRRes;
-            s_MPEG12Ctx.m_pCurMotions->BlockOp = PutBlockOp[!lfField + (lfNoSkip && lfFiledMV && !lfField)];
-        }
-    } else {
-        s_MPEG12Ctx.m_pCurMotions->m_Motion[0].MC_Luma = NULL;
-        s_MPEG12Ctx.m_pCurMotions->m_pSrc              = s_MPEG12Ctx.m_pCurMotions->m_pSPRBlk;
-        s_MPEG12Ctx.m_pCurMotions->BlockOp             = PutBlockOp[!lfField];
+    if (aMBType & _MPEG_MBT_INTRA) {
+        lpMotions->m_nMotions = 0;
+        lpMotions->m_pSrc     = lpMotions->m_pSPRBlk;
+        lpMotions->BlockOp    = _MPEG_put_block_fr;
+        return;
     }
+    lpMotions->m_pSrc  = lpMotions->m_pSPRRes;
+    lpMotions->BlockOp = lfResidual ? _MPEG_add_block_frfr : _MPEG_put_block_fr;
+    _mpeg12_get_ref(lpMotions, s_MPEG12Ctx.m_pMBXY[aMBA].m_X << 4, s_MPEG12Ctx.m_pMBXY[aMBA].m_Y << 4,
+                    aPMV[0][0][0], aPMV[0][0][1], lfResidual);
 }
 
 /* decode all macroblocks of the current picture */
@@ -1174,7 +953,11 @@ static int _mpeg12_slice(int aMBAMax)
     }
 
     while (1) {
-        s_MPEG12Ctx.m_pCurMotions = &s_MPEG12Ctx.m_MC[s_MPEG12Ctx.m_CurMC];
+        int lSlot;
+
+        _mc_catch_up();
+        lSlot                     = s_MPEG12Ctx.m_MCFirst + s_MPEG12Ctx.m_MCCount;
+        s_MPEG12Ctx.m_pCurMotions = &s_MPEG12Ctx.m_MC[lSlot < MC_SLOTS ? lSlot : lSlot - MC_SLOTS];
 
         u32 lTime = _cycles();
         int lDone = lMBA < aMBAMax && _MPEG_WaitBDEC();
@@ -1228,16 +1011,11 @@ static int _mpeg12_slice(int aMBAMax)
             lMBType &= ~_MPEG_MBT_INTRA;
         }
 
-        _mpeg2_mc(lMBA, lMBType, lMotionType, lPMV, lMVFS, lDMVector, lMBAI);
-
-        lTime = _cycles();
-        DoMC();
-        s_Times.m_Motion += _cycles() - lTime;
+        _mpeg2_mc(lMBA, lMBType, lPMV, lMBAI);
+        ++s_MPEG12Ctx.m_MCCount;
 
         ++lMBA;
         --lMBAI;
-
-        s_MPEG12Ctx.m_CurMC ^= 1;
 
         if (lMBA >= aMBAMax)
             return -1;

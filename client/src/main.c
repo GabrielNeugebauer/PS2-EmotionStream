@@ -637,27 +637,41 @@ static void stream_settings(struct stream_config *cfg, int app, int size, int fp
 static struct step {
 	int size, fps, kbps, ok;
 	u32 us, lost, frames;
-	char details[108];
+	char details[2][108];
 } s_steps[8];
 static int s_nsteps;
 
 /* Decodes the last picture again and again while nothing arrives. The difference
-   is what the network takes from the decoder. Call it after the PC has stopped. */
-static void decode_alone(struct result *res)
+   to stream() is what the network costs. With `draw` it is also shown, so that the
+   GS and the decoder get in each other's way as usual. */
+static void decode_alone(struct result *res, int draw)
 {
 	int i;
 
 	memset(res, 0, sizeof(*res));
 	if (!s_last)
 		return;
-	DelayThread(100000); /* for what is still on its way */
 	for (i = 0; i < 8 && video_decode(s_last->data, s_last->size, 1); i++) {
 		const MPEGTimes *m = MPEG_LastTimes();
+
+		if (draw)
+			video_present(1, 1, NULL);
+		if (!i) /* nothing was drawn during the first one */
+			continue;
 		res->shown++;
 		res->decode += m->m_Total;
 		res->wait += m->m_Wait;
 		res->motion += m->m_Motion;
 	}
+}
+
+/* The average time for a picture, and in brackets: waiting for the IPU, motion
+   compensation, and the rest. */
+static const char *times_text(char *out, int size, const struct result *r)
+{
+	snprintf(out, size, "%lu (%lu %lu %lu)", UL(average_us(r->decode, r->shown)), UL(average_us(r->wait, r->shown)),
+		 UL(average_us(r->motion, r->shown)), UL(average_us(r->decode - r->wait - r->motion, r->shown)));
+	return out;
 }
 
 /* Streams the test picture for a moment. Returns whether this is good enough to
@@ -667,7 +681,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	struct step *t = &s_steps[s_nsteps];
 	struct stream_config cfg;
 	struct result res, alone;
-	char text[108];
+	char text[108], times[40], more[40];
 	u32 wanted;
 	int r;
 
@@ -705,13 +719,19 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	session_stop(&s_session);
 	if (s_quit)
 		return -1;
-	decode_alone(&alone);
-	/* in brackets: wait, motion and the rest of `alone`; then the time of the GS */
-	snprintf(t->details, sizeof(t->details), "%dx%d@%d: %lu us, alone %lu (%lu %lu %lu), GS %lu, %lu/%lu, lost %lu: %s",
-		 cfg.width, cfg.height, cfg.fps, UL(t->us), UL(average_us(alone.decode, alone.shown)),
-		 UL(average_us(alone.wait, alone.shown)), UL(average_us(alone.motion, alone.shown)),
-		 UL(average_us(alone.decode - alone.wait - alone.motion, alone.shown)), UL(average_us(res.draw, res.shown)),
-		 UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
+	DelayThread(100000); /* for what is still on its way */
+	decode_alone(&alone, 0);
+	snprintf(t->details[0], sizeof(t->details[0]), "%dx%d@%d: %s, alone %s, GS %lu, %lu/%lu, lost %lu: %s",
+		 cfg.width, cfg.height, cfg.fps, times_text(more, sizeof(more), &res), times_text(times, sizeof(times), &alone),
+		 UL(average_us(res.draw, res.shown)), UL(res.shown), UL(res.frames), UL(t->lost), t->ok ? "good" : "too much");
+	decode_alone(&alone, 1);
+	video_present(0, 1, NULL); /* the same movement again and again has spoilt the picture */
+	times_text(times, sizeof(times), &alone);
+	MPEG_SkipMotion(1);
+	decode_alone(&alone, 0);
+	MPEG_SkipMotion(0);
+	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: while drawing %s, without motion %s",
+		 cfg.width, cfg.height, cfg.fps, times, times_text(more, sizeof(more), &alone));
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
 	return r == SESSION_OK ? t->ok : -1;
@@ -729,8 +749,8 @@ static int send_details(u32 ip, struct pm_challenge *challenge)
 	cfg.audio = 0;
 	cfg.flags |= PM_START_TEST;
 	if (session_start(&s_session, s_sock, ip, s_cfg.key, challenge, &cfg, s_rx_memory, ui_busy, "Finishing") == SESSION_OK) {
-		for (i = 0; i < s_nsteps; i++)
-			session_report(&s_session, s_steps[i].details);
+		for (i = 0; i < 2 * s_nsteps; i++)
+			session_report(&s_session, s_steps[i / 2].details[i % 2]);
 		session_stop(&s_session);
 	}
 	return session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finishing") == SESSION_OK;

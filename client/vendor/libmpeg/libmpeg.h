@@ -58,12 +58,11 @@ extern "C" {
 #endif
 
 extern void MPEG_Initialize(int (*apDataCB)(void *userdata), void *apDataCBParam, void *(*apInitCB)(void *userdata, MPEGSequenceInfo *si), void *apInitCBParam, s64 *apCurPTS);
-extern void MPEG_Destroy    ( void );
 
-/* PS2-EmotionStream additions. MPEG_Picture() returns the previous picture so that
-   B-pictures can be reordered, which costs one frame of latency. These decode
-   exactly one access unit and return that same picture; B-pictures and field
-   pictures are not supported. */
+/* PS2-EmotionStream: MPEG_Picture() is gone. It returned the previous picture so
+   that B-pictures can be reordered, which costs one frame of latency. These decode
+   exactly one access unit and return that same picture; B-pictures, field pictures
+   and field prediction are not supported. */
 
 /** Forget any unread input. Call before queueing a new access unit. */
 extern void MPEG_BeginAccessUnit(void);
@@ -85,7 +84,9 @@ typedef struct {
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
 
-extern int  ( *MPEG_Picture ) ( void *apData, s64 *apPTS );
+/** For measurements: leave out everything that the CPU does after parsing, which
+ * tells how long the IPU needs. The pictures are garbage from then on. */
+extern void MPEG_SkipMotion(int skip);
 
 #ifdef __cplusplus
 }

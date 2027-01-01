@@ -23,13 +23,6 @@
 #define READ_ONCE(x)       (*(const volatile typeof(x) *)(&x))
 #define WRITE_ONCE(x, val) (*(volatile typeof(x) *)(&x) = (val))
 
-struct CSCParam
-{
-    u32 source;
-    u32 dest;
-    u32 blocks;
-};
-
 struct IPUState
 {
     u32 d4_chcr;
@@ -44,15 +37,11 @@ struct IPUState
     u32 ipu_bp;
 };
 
-static qword_t s_DMAPack[17] __attribute__((aligned(64)));
+static u64 s_DMAPack[4] __attribute__((aligned(64)));
 static int (*s_SetDMA_func)(void *userdata);
 static void *s_SetDMA_arg;
 static struct IPUState s_IPUState;
 static int *s_pEOF;
-static int s_Sema;
-static struct CSCParam s_CSCParam;
-static int s_CSCID;
-static u8 s_CSCFlag;
 static u32 s_BitsBuffered;
 static u32 s_LocalBits;
 /* PS2-EmotionStream: bits that were taken from s_LocalBits but which the IPU
@@ -101,10 +90,6 @@ static const u32 s_QmNonIntra[16] __attribute__((aligned(16))) = {
 };
 
 
-extern s32 _mpeg_dmac_handler(s32 channel, void *arg, void *addr);
-
-#define RGBA32_BLOCK_SIZE (16 * 16 * 4)
-
 #define IPU_CMD_BUSY (1ull << 63)
 
 #define IPU_CTRL_BUSY (1 << 31)
@@ -132,7 +117,6 @@ extern s32 _mpeg_dmac_handler(s32 channel, void *arg, void *addr);
 void _MPEG_Initialize(_MPEGContext *mc, int (*data_cb)(void *userdata), void *cb_user, int *eof_flag)
 {
     (void)mc;
-    ee_sema_t sema;
 
     *R_EE_IPU_CTRL = IPU_CTRL_RST;
     while (*R_EE_IPU_CTRL & IPU_CTRL_BUSY)
@@ -148,24 +132,10 @@ void _MPEG_Initialize(_MPEGContext *mc, int (*data_cb)(void *userdata), void *cb
     s_pEOF        = eof_flag;
     *s_pEOF       = 0;
 
-    memset(&sema, 0, sizeof(sema));
-    sema.init_count = 0;
-    sema.max_count  = 1;
-    sema.option     = 0;
-    s_Sema          = CreateSema(&sema);
-    s_CSCID         = AddDmacHandler2(3, _mpeg_dmac_handler, 0, &s_CSCParam);
     s_BitsBuffered  = 0;
     s_LocalBits     = 0;
     s_Skip          = 0;
     s_BDECPending   = 0;
-}
-
-void _MPEG_Destroy(void)
-{
-    while (READ_ONCE(s_CSCFlag) != 0)
-        ;
-    RemoveDmacHandler(3, s_CSCID);
-    DeleteSema(s_Sema);
 }
 
 void _ipu_suspend(void)
@@ -214,14 +184,6 @@ void _ipu_suspend(void)
     }
 }
 
-void _MPEG_Suspend(void)
-{
-    while (READ_ONCE(s_CSCFlag) != 0)
-        ;
-
-    _ipu_suspend();
-}
-
 void _ipu_resume(void)
 {
     if (s_IPUState.d3_qwc != 0) {
@@ -240,76 +202,6 @@ void _ipu_resume(void)
         *R_EE_D4_QWC   = actual_qwc;
         *R_EE_D4_CHCR  = s_IPUState.d4_chcr | 0x100;
     }
-}
-
-void _MPEG_Resume(void)
-{
-    _ipu_resume();
-}
-
-s32 _mpeg_dmac_handler(s32 channel, void *arg, void *addr)
-{
-    (void)channel;
-    (void)addr;
-
-    struct CSCParam *cp = arg;
-
-    if (cp->blocks == 0) {
-        iDisableDmac(3);
-        iSignalSema(s_Sema);
-        WRITE_ONCE(s_CSCFlag, 0);
-        return -1;
-    }
-
-    u32 mbc = cp->blocks;
-    if (mbc > 0x3ff) {
-        mbc = 0x3ff;
-    }
-    *R_EE_D3_MADR = cp->dest;
-    *R_EE_D4_MADR = cp->source;
-    cp->source += mbc * sizeof(_MPEGMacroBlock8);
-    cp->dest += mbc * RGBA32_BLOCK_SIZE;
-    cp->blocks    = cp->blocks - mbc;
-    *R_EE_D3_QWC  = (mbc * RGBA32_BLOCK_SIZE) >> 4;
-    *R_EE_D4_QWC  = (mbc * sizeof(_MPEGMacroBlock8)) >> 4;
-    *R_EE_D4_CHCR = 0x101;
-    *R_EE_IPU_CMD = IPU_COMMAND_CSC | mbc;
-    *R_EE_D3_CHCR = 0x100;
-
-    ExitHandler();
-    return -1;
-}
-
-int _MPEG_CSCImage(void *source, void *dest, int mbcount)
-{
-    _ipu_suspend();
-    *R_EE_IPU_CMD = IPU_COMMAND_BCLR;
-    *R_EE_D_STAT  = 8; // ack ch3
-    int mbc       = mbcount;
-    if (mbc > 0x3ff) {
-        mbc = 0x3ff;
-    }
-
-    *R_EE_D3_MADR = (u32)dest;
-    *R_EE_D4_MADR = (u32)source;
-
-    s_CSCParam.source = (u32)source + mbc * sizeof(_MPEGMacroBlock8);
-    s_CSCParam.dest   = (u32)dest + mbc * RGBA32_BLOCK_SIZE;
-    s_CSCParam.blocks = mbcount - mbc;
-
-    *R_EE_D4_QWC = (mbc * sizeof(_MPEGMacroBlock8)) >> 4;
-    *R_EE_D3_QWC = (mbc * RGBA32_BLOCK_SIZE) >> 4;
-    /* PS2-EmotionStream: raise the flag before starting. The interrupt handler
-       clears it, and could otherwise run first and leave it stuck at 1. */
-    WRITE_ONCE(s_CSCFlag, 1);
-    EnableDmac(3);
-    *R_EE_D4_CHCR = 0x101;
-    *R_EE_IPU_CMD = IPU_COMMAND_CSC | mbc;
-    *R_EE_D3_CHCR = 0x100;
-
-    WaitSema(s_Sema);
-    _ipu_resume();
-    return mbc;
 }
 
 /* PS2-EmotionStream: drop whatever is left of the previous access unit, so each
@@ -774,6 +666,12 @@ void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
     s_BDECPending = 1;
 }
 
+/* PS2-EmotionStream: whether a block is on its way and there is time for other things. */
+static inline int _ipu_busy_with_block(void)
+{
+    return s_BDECPending && *R_EE_IPU_CTRL & IPU_CTRL_BUSY;
+}
+
 int _MPEG_WaitBDEC(void)
 {
     int oldintr;
@@ -785,12 +683,17 @@ int _MPEG_WaitBDEC(void)
     s_BDECPending = 0;
 
     while (1) {
-        _ipu_sync();
+        u32 ctrl = *R_EE_IPU_CTRL;
+
+        if (ctrl & IPU_CTRL_BUSY) {
+            _ipu_sync_busy();
+            ctrl = *R_EE_IPU_CTRL;
+        }
         if ((*s_pEOF != 0)) {
             break;
         }
 
-        if (*R_EE_IPU_CTRL & IPU_CTRL_ECD) {
+        if (ctrl & IPU_CTRL_ECD) {
             break;
         }
 
@@ -823,86 +726,51 @@ int _MPEG_WaitBDEC(void)
     return 0;
 }
 
-void _MPEG_dma_ref_image(_MPEGMacroBlock8 *mb, _MPEGMotion *motions, s64 n_motions, int width)
+/* PS2-EmotionStream: into the scratchpad. Two macroblocks of `qwc` / 24 each, or
+   with `stride` also the two below them, which are that many bytes further on. */
+static inline void _dma_to_spr(const void *from, void *to, int qwc, int stride)
 {
-    const u32 mbwidth = width * sizeof(*mb);
-    qword_t *q;
-    int i;
-
-    if (n_motions <= 0) {
-        return;
-    }
+    u32 src = (u32)from & 0x1fffffff;
 
     while (*R_EE_D9_CHCR & 0x100)
         ;
+    *R_EE_D9_SADR = (u32)to & 0x3fff;
+    if (!stride) {
+        *R_EE_D9_MADR = src;
+        *R_EE_D9_QWC  = qwc;
+        *R_EE_D9_CHCR = 0x101;
+    } else {
+        volatile u64 *tag = (volatile u64 *)UNCACHED_SEG(s_DMAPack);
 
-    *R_EE_D9_QWC  = 0;
-    *R_EE_D9_SADR = (u32)mb & 0xFFFFFFF;
-    *R_EE_D9_TADR = (u32)s_DMAPack;
-
-    q = UNCACHED_SEG(s_DMAPack);
-    for (i = 0; i < n_motions; i++) {
-        DMATAG_REF(q, 0x30, (u32)motions[i].m_pSrc, 0, 0, 0);
-        q++;
-        DMATAG_REF(q, 0x30, (u32)motions[i].m_pSrc + mbwidth, 0, 0, 0);
-        q++;
-
-        motions[i].m_pSrc = (unsigned char *)mb;
-        mb += 4;
+        tag[0]        = DMATAG(qwc, 0, DMA_TAG_REF, 0, src, 0);
+        tag[2]        = DMATAG(qwc, 0, DMA_TAG_REFE, 0, src + stride, 0);
+        *R_EE_D9_QWC  = 0;
+        *R_EE_D9_TADR = (u32)s_DMAPack;
+        EE_SYNCL();
+        *R_EE_D9_CHCR = 0x105;
     }
-
-    DMATAG_REFE(q, 0, 0, 0, 0, 0);
-    motions[i].MC_Luma = NULL;
-
-    EE_SYNCL();
-    *R_EE_D9_CHCR = 0x105;
 }
 
-/*
-// TODO: verify delay slots
-void _MPEG_do_mc(_MPEGMotion *arg0)
+static inline void _dma_to_spr_wait(void)
 {
-    int var0 = 16;           // addiu   $v0, $zero, 16
-    u8 *arg1 = arg0->m_pSrc; // lw      $a1,  0($a0)
-    // addiu   $sp, $sp, -16
-    u16 *arg2 = (u16 *)arg0->m_pDstY; // lw      $a2,  4($a0)
-    int arg3  = arg0->m_X;            // lw      $a3, 12($a0)
-    int tmp0  = arg0->m_Y;            // lw      $t0, 16($a0)
-    int tmp1  = arg0->m_H;            // lw      $t1, 20($a0)
-    int tmp2  = arg0->m_fInt;         // lw      $t2, 24($a0)
-    int tmp4  = arg0->m_Field;        // lw      $t4, 28($a0)
-    // lw      $t5, 32($a0) <-- MC_Luma
-    tmp0 -= tmp4;            // subu    $t0, $t0, $t4
-    tmp4 <<= 4;              // sll     $t4, $t4, 4
-    arg1 += tmp4;            // addu    $a1, $a1, $t4
-    int var1 = var0 - tmp0;  // subu    $v1, $v0, $t0
-    int tmp3 = var0 << tmp2; // sllv    $t3, $v0, $t2
-    var1 >>= tmp2;           // srlv    $v1, $v1, $t2
-    int ta = tmp0 << 4;      // sll     $at, $t0, 4
-    // sw      $ra, 0($sp)
-    arg1 += ta;                                      // addu    $a1, $a1, $at
-    ta = tmp1 - var1;                                // subu    $at, $t1, $v1
-    arg0->MC_Luma(arg1, arg2, arg3, tmp3, var1, ta); // jalr    $t5
-    arg1 = arg0->m_pSrc;                             // lw      $a1,  0($a0)
-    arg2 = (u16 *)arg0->m_pDstCbCr;                  // lw      $a2,  8($a0)
-    // lw      $t5, 36($a0) <-- MC_Chroma
-    arg1 += 256; // addiu   $a1, $a1, 256
-    tmp4 >>= 1;  // srl     $t4, $t4, 1
-    arg3 >>= 1;  // srl     $a3, $a3, 1
-    tmp0 >>= 1;  // srl     $t0, $t0, 1
-    tmp1 >>= 1;  // srl     $t1, $t1, 1
-    // lw      $ra, 0($sp)
-    tmp0 >>= tmp2;                                     // srlv    $t0, $t0, $t2
-    arg1 += tmp4;                                      // addu    $a1, $a1, $t4
-    var0 = 8;                                          // addiu   $v0, $zero, 8
-    tmp0 <<= tmp2;                                     // sllv    $t0, $t0, $t2
-    var1 = var0 - tmp0;                                // subu    $v1, $v0, $t0
-    tmp3 = var0 << tmp2;                               // sllv    $t3, $v0, $t2
-    var1 >>= tmp2;                                     // srlv    $v1, $v1, $t2
-    ta = tmp0 << 3;                                    // sll     $at, $t0, 3
-    arg1 += ta;                                        // addu    $a1, $a1, $at
-    ta = tmp1 - var1;                                  // subu    $at, $t1, $v1
-    arg0->MC_Chroma(arg1, arg2, arg3, tmp3, var1, ta); // jr      $t5
-                                                       // addiu   $sp, $sp, 16
+    while (*R_EE_D9_CHCR & 0x100)
+        ;
 }
-*/
+
+/* A finished macroblock out of it. The CPU would have to wait for every 16 bytes
+   that it writes to the memory itself, and longer while others use it too. */
+static inline void _dma_from_spr(const void *from, void *to)
+{
+    while (*R_EE_D8_CHCR & 0x100)
+        ;
+    *R_EE_D8_SADR = (u32)from & 0x3fff;
+    *R_EE_D8_MADR = (u32)to & 0x1fffffff;
+    *R_EE_D8_QWC  = sizeof(_MPEGMacroBlock8) >> 4;
+    *R_EE_D8_CHCR = 0x100;
+}
+
+static inline void _dma_from_spr_wait(void)
+{
+    while (*R_EE_D8_CHCR & 0x100)
+        ;
+}

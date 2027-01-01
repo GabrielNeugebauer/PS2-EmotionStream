@@ -118,25 +118,32 @@ typedef struct _MPEGMotions
     int m_Stride;
     int m_nMotions;
     void (*BlockOp)(struct _MPEGMotions *arg0);
-    _MPEGMotion m_Motion[7];
+    _MPEGMotion m_Motion;
+    /* PS2-EmotionStream: where the result goes after the scratchpad. */
+    void *m_pDst;
 } _MPEGMotions;
+
+/* PS2-EmotionStream: this many macroblocks can be at different stages. Each has
+   its place in the scratchpad, and there is one for the prediction. */
+#define MC_SLOTS 5
+#define MC_SPR(slot, offset) ((void *)(0x70000000 + (slot) * 0xA80 + (offset)))
+#define MC_SPR_BLK 0     /* from the IPU, 16 bits */
+#define MC_SPR_REF 0x300 /* four macroblocks of the previous picture */
+#define MC_SPR_OUT 0x900 /* the result */
+#define MC_SPR_RES ((void *)0x70003D00)
 
 typedef struct _MPEGContext
 {
     MPEGSequenceInfo m_SI;
     s64 m_FwdPTS;
     s64 m_BckPTS;
-    s64 m_AuxPTS;
     int m_MBWidth;
     int m_MBHeight;
     void *m_pFrameArena;
     _MPEGMacroBlock8 *m_pFwdFrame;
     _MPEGMacroBlock8 *m_pBckFrame;
-    _MPEGMacroBlock8 *m_pAuxFrame;
     _MPEGMacroBlock8 *m_pCurFrame;
     _MPEGMBXY *m_pMBXY;
-    unsigned char *m_pCurFrameY;
-    unsigned char *m_pCurFrameCbCr;
     int m_FRCode;
     int m_MBStride;
     int m_MBCount;
@@ -157,15 +164,14 @@ typedef struct _MPEGContext
     int m_FPBVector;
     int m_BckFCode;
     int m_FCode[2][2];
-    int m_CurMC;
-    _MPEGMotions m_MC[2];
+    int m_MCFirst, m_MCCount; /* the oldest one that is not finished, and how many */
+    _MPEGMotions m_MC[MC_SLOTS];
+    _MPEGMotions *m_pRefMotions; /* whose reference may still be on its way */
     _MPEGMotions *m_pCurMotions;
 } _MPEGContext;
 
 extern void _MPEG_Initialize(_MPEGContext *mc, int (*data_cb)(void *userdata), void *cb_user, int *eof_flag);
-extern void _MPEG_Destroy(void);
 extern void _MPEG_ResetInput(void);
-extern int _MPEG_CSCImage(void *source, void *dest, int mbcount);
 extern void _MPEG_SetDefQM(int arg0);
 extern void _MPEG_SetQM(int iqm);
 extern int _MPEG_GetMBAI(void);
@@ -181,7 +187,6 @@ extern void _MPEG_SetQSTIVFAS(void);
 extern void _MPEG_SetPCT(unsigned int arg0);
 extern void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr);
 extern int _MPEG_WaitBDEC(void);
-extern void _MPEG_dma_ref_image(_MPEGMacroBlock8 *mb, _MPEGMotion *motions, s64 n_motions, int width);
 extern void _MPEG_do_mc(_MPEGMotion *arg0);
 extern void _MPEG_put_luma(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
 extern void _MPEG_put_luma_X(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
@@ -205,7 +210,5 @@ extern void _MPEG_put_block_il(_MPEGMotions *arg0);
 extern void _MPEG_add_block_ilfl(_MPEGMotions *arg0);
 extern void _MPEG_add_block_frfr(_MPEGMotions *arg0);
 extern void _MPEG_add_block_frfl(_MPEGMotions *arg0);
-extern void _MPEG_Suspend(void);
-extern void _MPEG_Resume(void);
 
 #endif /* __libmpeg_internal_H */
