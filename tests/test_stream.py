@@ -39,7 +39,7 @@ class Host:
             with open(config, "w") as f:
                 json.dump({"paired": {client: entry}}, f)
         self.proc = subprocess.Popen(
-            [f"{ROOT}/host/ps2moon-host", "--source", "test", "--bind", self.address, "--config", config],
+            [f"{ROOT}/host/ps2cloud-host", "--source", "test", "--bind", self.address, "--config", config],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         )  # fmt: skip
         threading.Thread(target=self._read, daemon=True).start()

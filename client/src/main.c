@@ -427,7 +427,7 @@ static const char *error_text(int code)
 	case SESSION_BUSY:
 		return "The PC is already streaming to another console.";
 	case SESSION_TIMEOUT:
-		return "The PC did not answer. Check that PS2-Moonlight is running there and that its firewall allows UDP port 48100.";
+		return "The PC did not answer. Check that PS2-Cloud-gaming is running there and that its firewall allows UDP port 48100.";
 	default:
 		return "The PC could not start the stream. Its window shows the reason.";
 	}
@@ -444,7 +444,7 @@ static int show_pin(void *arg)
 
 	ui_begin("Pairing");
 	ui_text(0, 2, COL_TEXT, "Type this PIN on the PC, in the");
-	ui_text(0, 3, COL_TEXT, "PS2-Moonlight window:");
+	ui_text(0, 3, COL_TEXT, "PS2-Cloud-gaming window:");
 	ui_text(14, 6, COL_TITLE, "%03lu %03lu", (unsigned long)(w->pin / 1000), (unsigned long)(w->pin % 1000));
 	ui_end("O Cancel");
 	return pad_pressed() & PAD_CIRCLE;
@@ -824,9 +824,9 @@ static void main_menu(int have_net)
 
 		if (have_net) {
 			ip_text(ip, sizeof(ip), net_address());
-			snprintf(title, sizeof(title), "PS2-Moonlight  %s", ip);
+			snprintf(title, sizeof(title), "PS2-Cloud-gaming  %s", ip);
 		} else {
-			snprintf(title, sizeof(title), "PS2-Moonlight  (no network adapter)");
+			snprintf(title, sizeof(title), "PS2-Cloud-gaming  (no network)");
 		}
 		r = ui_menu(title, it, n, &sel, "X Select", 0);
 		stir(&sel, sizeof(sel));
@@ -876,7 +876,7 @@ int main(void)
 	ChangeThreadPriority(GetThreadId(), PRIO_DECODE);
 	s_rx_memory = memalign(64, RX_SLOTS * RX_SLOT_BYTES);
 	if (video_init() < 0 || !s_rx_memory) {
-		printf("ps2moon: out of memory\n");
+		printf("ps2cloud: out of memory\n");
 		SleepThread();
 	}
 	memset(&sema, 0, sizeof(sema));

@@ -34,7 +34,7 @@ SOFTWARE.
 #include <winioctl.h>
 #include <climits>
 #include <mutex>
-#include <thread> // PS2-Moonlight: needed by MinGW
+#include <thread> // PS2-Cloud-gaming: needed by MinGW
 
 #define VIGEM_TARGETS_MAX   USHRT_MAX
 

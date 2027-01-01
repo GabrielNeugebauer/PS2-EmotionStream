@@ -77,7 +77,7 @@ int ui_busy(void *text)
 {
 	static int tick;
 
-	ui_begin("PS2-Moonlight");
+	ui_begin("PS2-Cloud-gaming");
 	ui_text(0, 5, COL_TEXT, "%s%.*s", (const char *)text, 1 + tick / 8 % 3, "...");
 	ui_end("O Cancel");
 	tick++;

@@ -1,4 +1,4 @@
 #!/bin/sh
 # Runs the host from a checkout, without installing anything.
 here="$(dirname "$(readlink -f "$0")")"
-PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 ${PS2MOON_PYFLAGS} -m ps2moon "$@"
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 ${PS2CLOUD_PYFLAGS} -m ps2cloud "$@"

@@ -9,8 +9,8 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "PS2-Moonlight"
-      VALUE "ProductName", "PS2-Moonlight"
+      VALUE "FileDescription", "PS2-Cloud-gaming"
+      VALUE "ProductName", "PS2-Cloud-gaming"
       VALUE "FileVersion", "1.1"
       VALUE "ProductVersion", "1.1"
       VALUE "LegalCopyright", "MIT licence; includes FFmpeg (LGPL 2.1) and ViGEmClient (MIT)"

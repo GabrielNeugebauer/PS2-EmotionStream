@@ -14,6 +14,7 @@ DEFAULTS = {
 
 def default_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    # The project's first name; changing it would lose pairings.
     return os.path.join(base, "ps2moon", "config.json")
 
 

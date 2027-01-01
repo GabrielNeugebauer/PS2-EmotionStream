@@ -8,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define DIR "PS2MOON"
+#define DIR "PS2MOON" /* the project's first name; changing it would lose pairings */
 
 static int s_ok, s_port;
 

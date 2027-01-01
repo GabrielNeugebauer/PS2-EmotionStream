@@ -23,7 +23,7 @@ looks dark grey there.
 Checked once by hand in a virtual machine with Windows Server 2022, with
 `tests/testclient.c` as the console: pairing key, video at 640x448 and 1280x720,
 5 % packet loss, screen capture through Desktop Duplication, sound, and that
-ViGEmBus creates the virtual controller. `PS2-Moonlight-Host.exe --headless`
+ViGEmBus creates the virtual controller. `PS2-Cloud-gaming-Host.exe --headless`
 runs without a window, with the log on standard output and PINs from standard
 input; `--source test` replaces the screen with a test picture.
 

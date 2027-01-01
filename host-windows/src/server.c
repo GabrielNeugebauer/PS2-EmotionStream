@@ -1,4 +1,4 @@
-/* The protocol, see docs/PROTOCOL.md. Behaves like host/ps2moon/server.py.
+/* The protocol, see docs/PROTOCOL.md. Behaves like host/ps2cloud/server.py.
 
    The network thread handles every incoming message and starts and ends
    streams. Video and audio threads only add to what is sent. */
@@ -683,7 +683,7 @@ const char *server_start(enum source source, int audio, const char *bind_to)
 	/* Otherwise recvfrom() fails after every packet to a console that is gone. */
 	WSAIoctl(s_sock, SIO_UDP_CONNRESET, &off, sizeof(off), NULL, 0, &n, NULL, NULL);
 	if (bind(s_sock, (struct sockaddr *)&addr, sizeof(addr)))
-		return "UDP port 48100 is in use. Is PS2-Moonlight already running?";
+		return "UDP port 48100 is in use. Is PS2-Cloud-gaming already running?";
 	s_running = 1;
 	s_thread = CreateThread(NULL, 0, server_thread, NULL, 0, NULL);
 	return NULL;

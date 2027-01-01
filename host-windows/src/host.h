@@ -1,4 +1,4 @@
-/* PS2-Moonlight host for Windows. One process, one stream at a time.
+/* PS2-Cloud-gaming host for Windows. One process, one stream at a time.
 
    main.c     window, command line
    server.c   protocol: pairing, starting, retransmission (see docs/PROTOCOL.md)

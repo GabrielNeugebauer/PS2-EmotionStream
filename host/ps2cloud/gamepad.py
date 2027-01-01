@@ -100,7 +100,7 @@ class XboxPad(Device):
     def __init__(self, number):
         sticks = [(a, -32768, 32767, 16, 128) for a in (ABS_X, ABS_Y, ABS_RX, ABS_RY)]
         super().__init__(
-            f"PS2-Moonlight pad {number}", 0x045E, 0x028E,
+            f"PS2-Cloud-gaming pad {number}", 0x045E, 0x028E,
             keys=[*XBOX_BUTTONS.values(), BTN_MODE],
             axes=[*sticks, (ABS_Z, 0, 255, 0, 0), (ABS_RZ, 0, 255, 0, 0),
                   (ABS_HAT0X, -1, 1, 0, 0), (ABS_HAT0Y, -1, 1, 0, 0)],
@@ -180,7 +180,7 @@ class XboxPad(Device):
 class Mouse(Device):
     def __init__(self):
         super().__init__(
-            "PS2-Moonlight mouse", 0x1209, 0x5032,
+            "PS2-Cloud-gaming mouse", 0x1209, 0x5032,
             keys=[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE], rels=[REL_X, REL_Y, REL_WHEEL],
         )  # fmt: skip
         self.rest = [0.0, 0.0, 0.0]
