@@ -857,13 +857,15 @@ _MPEG_put_chroma_XY:
     pnor    $t9, $zero, $zero
     ld      $a0,   0($a1)
     ld      $v0,  64($a1)
-    mtsab   $zero, 1
     ld      $a4, 384($a1)
     ld      $a5, 448($a1)
     pcpyld  $a0, $a4, $a0
     pcpyld  $v0, $a5, $v0
     qfsrv   $a0, $a0, $a0
     qfsrv   $v0, $v0, $v0
+    # PS2-EmotionStream: this came before the two above, whose shift it replaced:
+    # the first line of the colours was taken from the wrong place.
+    mtsab   $zero, 1
     psrlh   $t9, $t9, 15
     psllh   $t9, $t9, 1
     addu    $a1, $a1, $a7
@@ -1321,13 +1323,15 @@ _MPEG_avg_chroma_XY:
     pnor    $t9, $zero, $zero
     ld      $a0,   0($a1)
     ld      $v0,  64($a1)
-    mtsab   $zero, 1
     ld      $a4, 384($a1)
     ld      $a5, 448($a1)
     pcpyld  $a0, $a4, $a0
     pcpyld  $v0, $a5, $v0
     qfsrv   $a0, $a0, $a0
     qfsrv   $v0, $v0, $v0
+    # PS2-EmotionStream: this came before the two above, whose shift it replaced:
+    # the first line of the colours was taken from the wrong place.
+    mtsab   $zero, 1
     psrlh   $t9, $t9, 15
     psllh   $t9, $t9,  1
     addu    $a1, $a1, $a7
@@ -1438,6 +1442,17 @@ _MPEG_do_mc:
     addu    $a1, $a1, $t0
     addiu   $v0, $zero, 8
     sllv    $a4, $a4, $a6
+    # PS2-EmotionStream: see _mpeg12_get_ref(). Eight lines down is the next macroblock.
+    lw      $t2, 40($a0)
+    lw      $t3, 44($a0)
+    addu    $a3, $a3, $t2
+    addu    $a4, $a4, $t3
+    srl     $t2, $a4, 3
+    andi    $a4, $a4, 7
+    sll     $t3, $t2, 9
+    sll     $t2, $t2, 8
+    addu    $a1, $a1, $t3
+    addu    $a1, $a1, $t2
     subu    $v1, $v0, $a4
     sllv    $a7, $v0, $a6
     srlv    $v1, $v1, $a6

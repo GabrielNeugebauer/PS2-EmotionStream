@@ -103,6 +103,8 @@ typedef struct _MPEGMotion
     void (*MC_Luma)(struct _MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int tmpa, int a7, int a8);
     // cppcheck-suppress unusedStructMember
     void (*MC_Chroma)(struct _MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int tmpa, int a7, int a8);
+    int m_UVAddX; /* PS2-EmotionStream, see _mpeg12_get_ref() */
+    int m_UVAddY;
 } _MPEGMotion;
 
 typedef struct _MPEGMotions

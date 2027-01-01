@@ -946,7 +946,13 @@ static void _mpeg12_get_ref(_MPEGMacroBlock8 *apMBSrc, int aX, int anY,
 
     int lfInt             = (aH & 8) >> 3;
     int lDXY              = ((aDY & 1) << 1) | (aDX & 1);
-    int lUVXY             = ((aDX & 2) >> 1) | (aDY & 2);
+    /* PS2-EmotionStream: ISO/IEC 13818-2 section 7.6.3.7: the vector for the
+       chrominance is half of this one, rounded towards zero. It was rounded down,
+       and so the colours of whatever moved left or up were half a pixel off. They
+       left a trail, as the encoder knew nothing about that. */
+    int lUVX              = aDX / 2;
+    int lUVY              = aDY / 2;
+    int lUVXY             = ((lUVY & 1) << 1) | (lUVX & 1);
     int lSrcX             = aX + (aDX >> 1);
     int lSrcY             = ((anY + (aDY >> 1)) << lfInt) + aFSrc;
     int lMBX              = lSrcX >> 4;
@@ -980,6 +986,9 @@ static void _mpeg12_get_ref(_MPEGMacroBlock8 *apMBSrc, int aX, int anY,
     lpMotion->m_H        = aH;
     lpMotion->m_fInt     = lfInt;
     lpMotion->m_Field    = aFSrc;
+    /* How much further right and down that is than half of m_X and m_Y: 0 or 1. */
+    lpMotion->m_UVAddX   = (lUVX >> 1) - (aDX >> 2);
+    lpMotion->m_UVAddY   = ((lUVY >> 1) - (aDY >> 2)) << lfInt;
     lpMotion->MC_Luma    = LumaOp[lDXY + afAvg];
     lpMotion->MC_Chroma  = ChromaOp[lUVXY + afAvg];
 }
