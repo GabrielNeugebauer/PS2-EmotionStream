@@ -29,6 +29,8 @@
 #define PRIO_DECODE 0x60
 
 #define CLIENT_TIMEOUT_MS 5000
+#define NO_PICTURE_MS 10000
+#define WAKE_MS 50
 
 extern void *_gp;
 
@@ -90,10 +92,16 @@ static u8 s_input_stack[16384] __attribute__((aligned(16)));
 
 static void net_thread(void *arg)
 {
+	u32 woken = plat_ms();
+
 	(void)arg;
 	while (s_running) {
-		if (session_pump(&s_session, 5) || s_session.ended)
+		/* Also without a picture from time to time: stream() has more to
+		   watch than that, and the PC may never get one across. */
+		if (session_pump(&s_session, 5) || s_session.ended || plat_ms() - woken > WAKE_MS) {
+			woken = plat_ms();
 			SignalSema(s_frame_sema);
+		}
 		if (plat_ms() - s_session.last_packet_ms > CLIENT_TIMEOUT_MS) {
 			s_session.ended = 2;
 			SignalSema(s_frame_sema);
@@ -183,9 +191,11 @@ static void input_thread(void *arg)
 	ExitDeleteThread();
 }
 
-static void spawn(void (*func)(void *), void *stack, int size, int priority)
+/* Returns how many threads were started. */
+static int spawn(void (*func)(void *), void *stack, int size, int priority)
 {
 	ee_thread_t th;
+	int id;
 
 	memset(&th, 0, sizeof(th));
 	th.func = func;
@@ -193,7 +203,8 @@ static void spawn(void (*func)(void *), void *stack, int size, int priority)
 	th.stack_size = size;
 	th.gp_reg = &_gp;
 	th.initial_priority = priority;
-	StartThread(CreateThread(&th), NULL);
+	id = CreateThread(&th);
+	return id >= 0 && StartThread(id, NULL) >= 0;
 }
 
 #define LINE(o) (o)->line[(o)->n++], sizeof((o)->line[0])
@@ -309,8 +320,8 @@ static int update_overlay(u32 started, const char *test)
 /* Runs until the stream ends, or for `limit` ms. */
 static void stream(struct result *res, u32 limit, const char *test)
 {
-	int need_key = 0, overlay = 0;
-	u32 started = plat_ms();
+	int need_key = 0, overlay = 0, threads;
+	u32 started = plat_ms(), last_frame = started;
 
 	memset(res, 0, sizeof(*res));
 	s_running = 1;
@@ -318,10 +329,10 @@ static void stream(struct result *res, u32 limit, const char *test)
 	s_decode_us = 0;
 	video_present(0, 0);
 	audio_start();
-	spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
-	spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
+	threads = spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
+	threads += spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
 
-	while (!s_quit && !s_session.ended && (!limit || plat_ms() - started < limit)) {
+	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit)) {
 		struct rx_slot *slot = rx_take(&s_session.rx);
 		int show, ok;
 		u32 t;
@@ -329,9 +340,13 @@ static void stream(struct result *res, u32 limit, const char *test)
 		if (test && s_pads[0].buttons & PAD_CIRCLE)
 			s_quit = 1;
 		if (!slot) {
-			WaitSema(s_frame_sema);
+			if (plat_ms() - last_frame > NO_PICTURE_MS)
+				s_session.ended = 3;
+			else
+				WaitSema(s_frame_sema);
 			continue;
 		}
+		last_frame = plat_ms();
 		if (need_key && !slot->key) {
 			rx_release(slot);
 			continue;
@@ -368,15 +383,17 @@ static void stream(struct result *res, u32 limit, const char *test)
 	res->bytes = s_session.bytes;
 
 	s_running = 0;
-	WaitSema(s_done_sema);
-	WaitSema(s_done_sema);
+	while (threads--)
+		WaitSema(s_done_sema);
 	audio_stop();
 	video_present(0, 0);
 	if (test)
 		return;
-	if (!s_session.ended)
-		session_stop(&s_session);
-	if (s_session.ended == 2)
+	if (s_session.ended != 1)
+		session_stop(&s_session); /* it may still be sending, even if nothing gets here */
+	if (s_session.ended == 3)
+		ui_message("No picture", "The PC answers, but no picture has arrived for ten seconds. The network may be too slow for this resolution.");
+	else if (s_session.ended == 2)
 		ui_message("Connection lost", "Nothing has been received from the PC for five seconds.");
 	else if (s_session.ended)
 		ui_message("Stream ended", "The PC ended the stream.");
@@ -504,7 +521,7 @@ static void stream_settings(struct stream_config *cfg, int app, int size, int fp
 
 static struct step {
 	int size, fps, kbps, ok;
-	u32 us, lost;
+	u32 us, lost, frames;
 } s_steps[8];
 static int s_nsteps;
 
@@ -531,6 +548,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	snprintf(text, sizeof(text), "Finding the best picture: %dx%d@%d", cfg.width, cfg.height, cfg.fps);
 	stream(&res, STEP_MS, text);
 	if (s_session.ended) {
+		session_stop(&s_session);
 		ui_message("Speed test", "The connection to the PC was lost.");
 		return -1;
 	}
@@ -540,6 +558,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	t->kbps = cfg.kbps;
 	t->us = average_us(res.decode, res.shown);
 	t->lost = res.lost;
+	t->frames = res.frames;
 	/* Some time to spare, and nothing skipped or lost. Starting takes a moment. */
 	wanted = cfg.fps * (res.ms - 700) / 1000;
 	t->ok = res.shown > wanted * 9 / 10 && t->us * cfg.fps < 850000 && t->lost < 3;
@@ -602,7 +621,7 @@ static int speed_test(u32 ip, struct pm_challenge *challenge)
 			const struct step *t = &s_steps[i];
 			ui_text(0, i, t->ok ? COL_TEXT : COL_DIM, "%dx%d @%d %2dMbps %2lu.%lums %s", s_sizes[t->size].w, s_sizes[t->size].h,
 				t->fps, t->kbps / 1000, UL(t->us / 1000), UL(t->us / 100 % 10),
-				t->ok ? "good" : t->lost > 2 ? "network" : "slow");
+				t->ok ? "good" : t->lost > 2 || !t->frames ? "network" : "slow");
 		}
 		for (i = 0; i < 2; i++) {
 			int best = i ? slow : fast;

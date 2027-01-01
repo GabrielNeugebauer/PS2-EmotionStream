@@ -489,6 +489,9 @@ static struct rect video_rect(void)
 		else if (s_aspect * 51 < area * 50)
 			r.w = r.w * s_aspect / area;
 	}
+	/* Extreme proportions must not divide by zero later on. */
+	r.w = r.w < 16 ? 16 : r.w;
+	r.h = r.h < 16 ? 16 : r.h;
 	r.x = (s_width - r.w) / 2;
 	r.y = (s_height - r.h) / 2;
 	return r;

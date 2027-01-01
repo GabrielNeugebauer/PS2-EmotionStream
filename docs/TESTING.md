@@ -5,14 +5,14 @@
 | `tests/test_stream.py` | Host and the client's network code: pairing, frame rate, sound, recovery from 1, 5 and 40 % packet loss | `python3 tests/test_stream.py` (needs gcc) |
 | `tests/test_input.py` | Virtual controller and rumble, through the kernel | `python3 tests/test_input.py` |
 | `selftest.elf` | IPU decoding and display on the PS2 | `make -C client selftest.elf CLIP=clip.bin` |
-| `replay.elf` | The whole application against a fake host inside the ELF: menus, pairing, threads, retransmission, statistics | `make -C client replay.elf CLIP=clip.bin` |
+| `replay.elf` | The whole application against two fake PCs inside the ELF, which take turns for ever: pairing, speed test, streaming, changing the PC, and one that only gets its sound across | `make -C client replay.elf CLIP=pack.bin` |
 
 `tests/make_clip.py video.m2v clip.bin` makes the clip. The video must be
 MPEG-2, 640x448 or smaller, with sides divisible by 16 and no B-frames:
 
     ffmpeg -i in.mp4 -vf scale=640:448 -t 2 -pix_fmt yuv420p -c:v mpeg2video -bf 0 -b:v 6M video.m2v
 
-For `replay.elf`, the clip has to start with its only keyframe (`-g 999`).
+`tests/make_pack.py pack.bin` makes the clips for `replay.elf` (needs ffmpeg).
 
 Both ELFs run in [Play!](https://purei.org), which needs no BIOS:
 `Play --elf client/replay.elf`. Its colour conversion is simplified, so black

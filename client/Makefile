@@ -54,8 +54,10 @@ build/clip.o: build/clip.c
 selftest.elf: $(TEST_OBJS)
 	$(EE_CC) -T$(EE_LINKFILE) -O2 -o $@ $^ -Wl,--wrap=MPEG_DecodeAccessUnit $(EE_LDFLAGS) $(EE_LIBS)
 
-# The whole application with a fake host inside, for emulators without network.
-WRAP = recvfrom sendto select net_init net_configure net_link_up net_address net_mac session_socket pad_pressed pad_read
+# The whole application with two fake hosts inside, for emulators without network:
+# make replay.elf CLIP=pack.bin (made by tests/make_pack.py)
+WRAP = recvfrom sendto select net_init net_configure net_link_up net_address net_mac session_socket pad_pressed pad_read ui_menu \
+	MPEG_DecodeAccessUnit
 
 replay.elf: $(EE_OBJS) build/replay.o build/clip.o
 	$(EE_CC) -T$(EE_LINKFILE) -O2 -o $@ $^ $(WRAP:%=-Wl,--wrap=%) $(EE_LDFLAGS) $(EE_LIBS)

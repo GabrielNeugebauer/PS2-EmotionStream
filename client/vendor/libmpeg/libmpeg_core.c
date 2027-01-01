@@ -333,8 +333,9 @@ void _MPEG_ResetInput(void)
         EIntr();
     }
 
-    /* A reset is only needed to get out of an error or a stuck command. */
-    if (*R_EE_IPU_CTRL & (IPU_CTRL_ECD | IPU_CTRL_BUSY)) {
+    /* A reset is only needed to get out of an error or a stuck command, or to
+       empty the output FIFO (bits 4-7), which _ipu_suspend() would wait for. */
+    if (*R_EE_IPU_CTRL & (IPU_CTRL_ECD | IPU_CTRL_BUSY | 0xf0)) {
         *R_EE_IPU_CTRL = IPU_CTRL_RST;
         while (*R_EE_IPU_CTRL & IPU_CTRL_BUSY)
             ;
@@ -705,6 +706,7 @@ void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
 int _MPEG_WaitBDEC(void)
 {
     int oldintr;
+    int lSpins = 0;
 
     while (1) {
         _ipu_sync();
@@ -720,6 +722,11 @@ int _MPEG_WaitBDEC(void)
             s_BitsBuffered = 32;
             s_LocalBits    = *R_EE_IPU_TOP;
             return 1;
+        }
+        /* PS2-EmotionStream: the block will not arrive any more. */
+        if (++lSpins > IPU_SPIN_LIMIT) {
+            _ipu_give_up();
+            return 0;
         }
     }
 

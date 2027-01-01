@@ -1,34 +1,58 @@
 /* The whole application against a fake host living behind the socket calls, for
-   emulators without a network. Links the normal objects with --wrap; buttons
-   are pressed automatically. Drops some packets so that retransmission runs. */
+   emulators without a network. Links the normal objects with --wrap; menus are
+   operated automatically. Drops some packets so that retransmission runs.
+
+   Two "PCs" take turns, for ever: the speed test, a stream, the other PC, the
+   speed test again. tests/make_pack.py makes the clips, one for every size. */
 #include <delaythread.h>
 #include <kernel.h>
 #include <libpad.h>
 #include <ps2ip.h>
 #include <stdio.h>
 #include <string.h>
+#include <timer.h>
 
 #include "../src/pad.h"
 #include "../src/save.h"
 #include "../src/session.h"
+#include "../src/ui.h"
 
 extern unsigned char clip[];
 extern unsigned int size_clip;
 
-#define HOST_IP (10 | 5u << 24)
-#define STREAM_FRAMES 330
+#define HOST_IP(n) (10 | (5u + (n)) << 24)
+#define STREAM_FRAMES 150
 
 static u8 s_reply[PM_MAX_PACKET];
 static int s_reply_len;
+static u32 s_from; /* who the program is talking to */
 static int s_fps = 30;
 static int s_test; /* streaming for the speed test */
 static struct pm_input s_last;
-static int s_paired, s_streaming, s_hellos;
+static int s_paired[2], s_pc, s_streaming, s_hellos;
 static u32 s_stream_start, s_frame, s_frag, s_pos, s_first_pos, s_sent, s_resent, s_nacks, s_inputs;
 static struct { u32 frame, pos; } s_history[16];
 static struct pm_nack s_nack;
+static const u8 *s_clip;
+static u32 s_clip_size;
+static int s_starts;
 static int s_nack_next = PM_MAX_FRAGS;
 static u32 s_audio_seq;
+
+/* clip[]: repeated { u32 width, height, rate, size; the clip } */
+static void choose_clip(const struct pm_start *m)
+{
+	u32 pos = 0, h[4];
+
+	while (pos < size_clip) {
+		memcpy(h, clip + pos, 16);
+		s_clip = clip + pos + 16;
+		s_clip_size = h[3];
+		if (h[0] == m->width && h[1] == m->height && h[2] == m->fps)
+			return;
+		pos += 16 + h[3];
+	}
+}
 
 static void head(struct pm_header *h, int type)
 {
@@ -54,7 +78,7 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 	struct pm_video *v = (void *)out;
 	u32 size, len;
 
-	memcpy(&size, clip + pos, 4);
+	memcpy(&size, s_clip + pos, 4);
 	memset(v, 0, sizeof(*v));
 	head(&v->h, PM_VIDEO);
 	v->session = 7;
@@ -66,7 +90,7 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 	v->size = size;
 	v->flags = pos == s_first_pos ? PM_VIDEO_KEY : 0;
 	len = frag + 1u < v->nfrags ? PM_VIDEO_PAYLOAD : size - frag * PM_VIDEO_PAYLOAD;
-	memcpy(out + sizeof(*v), clip + pos + 4 + frag * PM_VIDEO_PAYLOAD, len);
+	memcpy(out + sizeof(*v), s_clip + pos + 4 + frag * PM_VIDEO_PAYLOAD, len);
 	v->aspect = s_test ? 0 : 1778;
 	v->sum = adler(out, sizeof(*v) - 4, out + sizeof(*v), len);
 	return sizeof(*v) + len;
@@ -121,7 +145,7 @@ static int next_packet(u8 *out)
 		s_last.seq = 0;
 		return sizeof(*t);
 	}
-	if (s_frame == STREAM_FRAMES) {
+	if (s_frame == STREAM_FRAMES && !s_test) {
 		struct pm_end *e = (void *)out;
 		printf("REPLAY sent %lu packets, resent %lu, nacks %lu, inputs %lu\n", (unsigned long)s_sent,
 		       (unsigned long)s_resent, (unsigned long)s_nacks, (unsigned long)s_inputs);
@@ -130,15 +154,19 @@ static int next_packet(u8 *out)
 		e->session = 7;
 		return sizeof(*e);
 	}
+#ifndef NO_MUTE
+	if (s_test && s_pc && s_starts % 5 == 2)
+		return -1; /* a PC that only ever gets its sound across */
+#endif
 	if (s_frame * 1000 / s_fps > now - s_stream_start)
 		return -1;
 	s_history[s_frame % 16].frame = s_frame;
 	s_history[s_frame % 16].pos = s_pos;
 	n = fragment(out, s_frame, s_pos, s_frag++);
 	if (!n) {
-		memcpy(&size, clip + s_pos, 4);
+		memcpy(&size, s_clip + s_pos, 4);
 		s_pos += 4 + size;
-		if (s_pos >= size_clip)
+		if (s_pos >= s_clip_size)
 			s_pos = s_first_pos;
 		s_frame++;
 		s_frag = 0;
@@ -154,7 +182,7 @@ ssize_t __wrap_recvfrom(int fd, void *buf, size_t size, int flags, struct sockad
 	struct sockaddr_in *from = (void *)a;
 
 	(void)fd, (void)size, (void)flags, (void)l;
-	from->sin_addr.s_addr = HOST_IP;
+	from->sin_addr.s_addr = s_from;
 	from->sin_port = htons(PM_PORT);
 	return next_packet(buf);
 }
@@ -162,22 +190,29 @@ ssize_t __wrap_recvfrom(int fd, void *buf, size_t size, int flags, struct sockad
 ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const struct sockaddr *a, socklen_t l)
 {
 	const struct pm_header *h = buf;
+	u32 to = ((const struct sockaddr_in *)a)->sin_addr.s_addr;
 
-	(void)fd, (void)flags, (void)a, (void)l;
+	(void)fd, (void)flags, (void)l;
+	if (h->type != PM_DISCOVER) {
+		s_pc = to == HOST_IP(1);
+		s_from = to;
+	}
 	switch (h->type) {
 	case PM_DISCOVER: {
 		struct pm_announce *r = (void *)s_reply;
 		head(&r->h, PM_ANNOUNCE);
-		strcpy(r->name, "fake-pc");
+		s_pc ^= 1;
+		s_from = HOST_IP(s_pc);
+		strcpy(r->name, s_pc ? "pc-b" : "pc-a");
 		s_reply_len = sizeof(*r);
 		break;
 	}
 	case PM_PAIR: {
-		static int asked;
+		static int asked[2];
 		struct pm_pair_result *r = (void *)s_reply;
 		head(&r->h, PM_PAIR_RESULT);
-		s_paired = ++asked > 4;
-		r->status = s_paired ? PM_PAIR_OK : PM_PAIR_PENDING;
+		s_paired[s_pc] = ++asked[s_pc] > 4;
+		r->status = s_paired[s_pc] ? PM_PAIR_OK : PM_PAIR_PENDING;
 		s_reply_len = sizeof(*r);
 		break;
 	}
@@ -185,7 +220,7 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		struct pm_challenge *r = (void *)s_reply;
 		memset(r, 0, sizeof(*r));
 		head(&r->h, PM_CHALLENGE);
-		r->status = s_paired ? PM_OK : PM_NOT_PAIRED;
+		r->status = s_paired[s_pc] ? PM_OK : PM_NOT_PAIRED;
 		memcpy(r->client_nonce, ((const struct pm_hello *)buf)->client_nonce, 16);
 		r->napps = 2;
 		strcpy(r->apps[0], "Desktop");
@@ -202,8 +237,9 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		r->session = 7;
 		s_reply_len = sizeof(*r);
 		s_test = ((const struct pm_start *)buf)->flags & PM_START_TEST;
-		/* A "console" that can do 704x400 at the full rate. */
-		s_fps = ((const struct pm_start *)buf)->height > 400 ? 30 : ((const struct pm_start *)buf)->fps;
+		s_fps = ((const struct pm_start *)buf)->fps;
+		choose_clip(buf);
+		s_starts++;
 		s_streaming = 1;
 		s_stream_start = plat_ms();
 		s_frame = s_frag = s_pos = s_audio_seq = 0;
@@ -241,49 +277,78 @@ u32 __wrap_net_address(void) { return 10 | 20u << 24; }
 void __wrap_net_mac(u8 mac[6]) { memcpy(mac, "\x00\x04\x1f\x12\x34\x56", 6); }
 int __wrap_session_socket(void) { return 3; }
 
-/* What the user "does" in the menus, one press every 0.8 seconds: the
-   controller test, pairing, and a stream, which begins with the speed test. */
-u32 __wrap_pad_pressed(void)
+/* The emulator decodes far quicker than the console. Take the time the real one
+   might need, so that some sizes are too much for it. */
+#ifndef US_PER_BLOCK
+#define US_PER_BLOCK 14
+#endif
+int __real_MPEG_DecodeAccessUnit(void *dst);
+int __wrap_MPEG_DecodeAccessUnit(void *dst)
 {
-	static const u16 script[] = {0, 0, PAD_CROSS, 0, PAD_DOWN, PAD_DOWN, PAD_DOWN, PAD_CROSS, 0, PAD_UP, PAD_UP, PAD_UP, PAD_CROSS};
-	static u32 step, last;
+	u32 start = cpu_ticks(), w, h;
+	int ok = __real_MPEG_DecodeAccessUnit(dst);
 
-	if (s_streaming || plat_ms() - last < 800)
-		return 0;
-	last = plat_ms();
-	return step < sizeof(script) / sizeof(script[0]) ? script[step++] : PAD_CROSS;
+	memcpy(&w, s_clip - 16, 4);
+	memcpy(&h, s_clip - 12, 4);
+	while (cpu_ticks() - start < w * h / 256 * US_PER_BLOCK * 295)
+		;
+	return ok;
 }
 
-/* And with the controller itself. */
+/* The menus. Everything else just gets Cross from time to time. */
+int __real_ui_menu(const char *title, const struct ui_item *items, int n, int *sel, const char *hint, int frames);
+int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *sel, const char *hint, int frames)
+{
+	static int round, visits;
+	char text[40];
+	int i, want = UI_BACK;
+
+	(void)frames;
+	snprintf(text, sizeof(text), "%d.%d %s", round, visits, title);
+	if (!strncmp(title, "Choose", 6)) {
+		/* a stream, the speed test, back; and the other way around */
+		int step = (visits++ + round) % 2;
+		if (visits <= 2)
+			want = step ? n - 1 : 0;
+	} else {
+		visits = 0;
+		want = round++ % 2;
+		for (i = 0; i < n && strcmp(items[i].label, want ? "pc-b" : "pc-a"); i++)
+			;
+		want = i;
+	}
+	if (want >= 0)
+		*sel = want;
+	__real_ui_menu(text, items, n, sel, hint, 50);
+	return want;
+}
+
+u32 __wrap_pad_pressed(void)
+{
+	static u32 last;
+
+	if (s_streaming || plat_ms() - last < 1200)
+		return 0;
+	last = plat_ms();
+	return PAD_CROSS;
+}
+
+/* And with the controller itself. Every other stream is left from the console. */
 void __real_pad_read(struct pm_pad out[2]);
 void __wrap_pad_read(struct pm_pad out[2])
 {
-	static u32 menu_reads;
 	const u16 combo = PAD_SELECT | PAD_L1 | PAD_R1;
 
 	__real_pad_read(out);
 	out[0].flags = PM_PAD_CONNECTED | PM_PAD_ANALOG;
 	out[0].lx = out[0].ly = out[0].rx = out[0].ry = 128;
 	out[0].buttons = 0;
-	if (!s_streaming) { /* the controller test: show something, then hold Circle */
-		menu_reads++;
-		out[0].buttons = menu_reads > 150 ? PAD_CIRCLE : PAD_CROSS | PAD_L2;
-		out[0].l2 = 90;
-		out[0].lx = 220;
+	if (!s_streaming || s_test)
 		return;
-	}
-	if (s_test)
-		return;
-	if (s_frame > 100 && s_frame < 104)
+	if (s_frame > 30 && s_frame < 34)
 		out[0].buttons = combo | PAD_SQUARE;
-	else if (s_frame > 110 && s_frame < 160)
+	else if (s_frame > 40 && s_frame < 60)
 		out[0].buttons = PAD_CROSS | PAD_UP;
-	else if (s_frame > 170 && s_frame < 174)
-		out[0].buttons = combo | PAD_TRIANGLE;
-	else if (s_frame > 180 && s_frame < 210)
-		out[0].buttons = PAD_LEFT | PAD_DOWN;
-	else if (s_frame > 230 && s_frame < 234)
-		out[0].buttons = PAD_SQUARE; /* a 4:3 TV */
-	else if (s_frame > 300 && s_frame < 304)
-		out[0].buttons = PAD_CROSS;
+	else if (s_frame > 70 && s_pc)
+		out[0].buttons = combo | PAD_START;
 }

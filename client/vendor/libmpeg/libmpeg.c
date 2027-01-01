@@ -214,6 +214,8 @@ static void *_init_seq(void)
         pA = memalign(64, lAllocSize);
         if (!pA) {
             s_MPEG12Ctx.m_pFrameArena = NULL;
+            /* PS2-EmotionStream: or the next keyframe would believe that there is one. */
+            s_MPEG12Ctx.m_MBWidth = s_MPEG12Ctx.m_MBHeight = 0;
             return NULL;
         }
         /* The frames are only touched uncached or by DMA from here on. */
