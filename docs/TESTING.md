@@ -5,7 +5,7 @@
 | `tests/test_stream.py` | Host and the client's network code: pairing, frame rate, sound, recovery from 1, 5 and 40 % packet loss | `python3 tests/test_stream.py` (needs gcc) |
 | `tests/test_input.py` | Virtual controller and rumble, through the kernel | `python3 tests/test_input.py` |
 | `selftest.elf` | IPU decoding and display on the PS2 | `make -C client selftest.elf CLIP=clip.bin` |
-| `replay.elf` | The whole application against two fake PCs inside the ELF, which take turns for ever: pairing, speed test, streaming, changing the PC, and one that only gets its sound across | `make -C client replay.elf CLIP=pack.bin` |
+| `replay.elf` | The whole application against two fake PCs inside the ELF, which take turns for ever: pairing, speed test, streaming, changing the PC, and one that only gets its sound across. The menu titles show how many packets were left unread at worst; over 64 would freeze a real console | `make -C client replay.elf CLIP=pack.bin` |
 
 `tests/make_clip.py video.m2v clip.bin` makes the clip. The video must be
 MPEG-2, 640x448 or smaller, with sides divisible by 16 and no B-frames:

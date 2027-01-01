@@ -24,6 +24,7 @@ extern unsigned int size_clip;
 #define STREAM_FRAMES 150
 
 static u8 s_reply[PM_MAX_PACKET];
+static u32 s_reply_at;
 static int s_reply_len;
 static u32 s_from; /* who the program is talking to */
 static int s_fps = 30;
@@ -96,12 +97,35 @@ static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
 	return sizeof(*v) + len;
 }
 
+/* How many packets have been sent but not read, as if this was a real network.
+   On the console, more than 64 freeze it (see net_listen()). */
+#define BUFFERS 64
+static int s_worst;
+static void check_unread(void)
+{
+	u32 now = plat_ms() - s_stream_start, pos = s_pos, frame, size;
+	int n;
+
+	if (!s_streaming)
+		return;
+	n = now / 5 - s_audio_seq - s_frag;
+	for (frame = s_frame; frame * 1000 / s_fps <= now && n < 1000; frame++) {
+		memcpy(&size, s_clip + pos, 4);
+		n += (size + PM_VIDEO_PAYLOAD - 1) / PM_VIDEO_PAYLOAD;
+		pos += 4 + size;
+		if (pos >= s_clip_size)
+			pos = s_first_pos;
+	}
+	if (n > s_worst)
+		s_worst = n;
+}
+
 static int next_packet(u8 *out)
 {
 	u32 now = plat_ms(), size;
 	int n;
 
-	if (s_reply_len) {
+	if (s_reply_len && (int)(now - s_reply_at) >= 0) {
 		n = s_reply_len;
 		memcpy(out, s_reply, n);
 		s_reply_len = 0;
@@ -181,10 +205,18 @@ ssize_t __wrap_recvfrom(int fd, void *buf, size_t size, int flags, struct sockad
 {
 	struct sockaddr_in *from = (void *)a;
 
-	(void)fd, (void)size, (void)flags, (void)l;
-	from->sin_addr.s_addr = s_from;
+	int n;
+
+	(void)fd, (void)size, (void)l;
 	from->sin_port = htons(PM_PORT);
-	return next_packet(buf);
+	for (;;) {
+		check_unread();
+		n = next_packet(buf);
+		from->sin_addr.s_addr = s_from;
+		if (n >= 0 || flags & MSG_DONTWAIT)
+			return n;
+		DelayThread(1000);
+	}
 }
 
 ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const struct sockaddr *a, socklen_t l)
@@ -235,14 +267,15 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		head(&r->h, PM_STARTED);
 		memcpy(r->client_nonce, ((const struct pm_start *)buf)->client_nonce, 16);
 		r->session = 7;
+		s_reply_at = plat_ms() + 100; /* the picture is quicker than the answer */
 		s_reply_len = sizeof(*r);
 		s_test = ((const struct pm_start *)buf)->flags & PM_START_TEST;
 		s_fps = ((const struct pm_start *)buf)->fps;
 		choose_clip(buf);
 		s_starts++;
-		s_streaming = 1;
 		s_stream_start = plat_ms();
 		s_frame = s_frag = s_pos = s_audio_seq = 0;
+		s_streaming = 1;
 		break;
 	}
 	case PM_NACK:
@@ -257,6 +290,7 @@ ssize_t __wrap_sendto(int fd, const void *buf, size_t size, int flags, const str
 		memcpy(&s_last, buf, sizeof(s_last));
 		break;
 	case PM_STOP:
+		check_unread();
 		s_streaming = 0;
 		break;
 	}
@@ -304,7 +338,7 @@ int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *s
 	int i, want = UI_BACK;
 
 	(void)frames;
-	snprintf(text, sizeof(text), "%d.%d %s", round, visits, title);
+	snprintf(text, sizeof(text), "%d.%d unread %d%s", round, visits, s_worst, s_worst > BUFFERS ? " FROZEN" : "");
 	if (!strncmp(title, "Choose", 6)) {
 		/* a stream, the speed test, back; and the other way around */
 		int step = (visits++ + round) % 2;
@@ -319,7 +353,7 @@ int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *s
 	}
 	if (want >= 0)
 		*sel = want;
-	__real_ui_menu(text, items, n, sel, hint, 50);
+	__real_ui_menu(text, items, n, sel, hint, 120);
 	return want;
 }
 

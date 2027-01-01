@@ -267,13 +267,15 @@ static u32 average_us(u64 cycles, u32 frames)
 static int update_overlay(u32 started, const char *test)
 {
 	static struct ui_overlay o;
-	static u32 drawn, since, bytes, frames, fps, kbps;
+	static u32 stream, drawn, since, bytes, frames, fps, kbps;
 	static int visible;
 	u32 now = plat_ms(), dt;
 
-	if (now - started < 50) { /* a new stream */
+	if (stream != started) {
+		stream = started;
 		since = now;
-		bytes = frames = fps = kbps = visible = 0;
+		bytes = s_session.bytes;
+		frames = fps = kbps = visible = 0;
 	}
 	frames++;
 	dt = now - since;
@@ -1000,7 +1002,7 @@ int main(void)
 	if (have_net)
 		s_sock = session_socket();
 
-	main_menu(have_net && s_sock >= 0);
+	main_menu(have_net && s_sock >= 0 && net_listen(s_sock) >= 0);
 
 	LoadExecPS2("rom0:OSDSYS", 0, NULL);
 	return 0;

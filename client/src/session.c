@@ -15,6 +15,9 @@
 #endif
 
 #include "sha256.h"
+#ifdef _EE
+#include "net.h"
+#endif
 
 #define MAX_BURST 32 /* packets handled per session_pump() call */
 
@@ -37,32 +40,65 @@ static void send_to(int sock, uint32_t ip, const void *msg, int len)
 	sendto(sock, msg, len, 0, (struct sockaddr *)&to, sizeof(to));
 }
 
+/* The next packet, or -1. Waits up to `wait_ms` for one. */
+#ifdef _EE
+static int receive_any(int sock, void *buf, int size, uint32_t *ip, uint16_t *port, int wait_ms)
+{
+	(void)sock; /* net.c reads it */
+	return net_receive(buf, size, ip, port, wait_ms);
+}
+#else
+static void net_flush(void)
+{
+}
+
+static int receive_any(int sock, void *buf, int size, uint32_t *ip, uint16_t *port, int wait_ms)
+{
+	struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
+	struct sockaddr_in from;
+	socklen_t fromlen = sizeof(from);
+	fd_set fds;
+	int n;
+
+	FD_ZERO(&fds);
+	FD_SET(sock, &fds);
+	if (select(sock + 1, &fds, NULL, NULL, &tv) <= 0)
+		return -1;
+	n = recvfrom(sock, buf, size, MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
+	*ip = from.sin_addr.s_addr;
+	*port = from.sin_port;
+	return n;
+}
+#endif
+
 /* Returns the length of a valid message, 0 for one to ignore, -1 for none. */
 static int receive(int sock, void *buf, int size, uint32_t *from_ip, int wait_ms)
 {
-	struct sockaddr_in from;
-	socklen_t fromlen = sizeof(from);
 	struct pm_header *h = buf;
-	int n = recvfrom(sock, buf, size, MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
+	uint16_t port;
+	int n = receive_any(sock, buf, size, from_ip, &port, wait_ms);
 
-	if (n < 0 && wait_ms > 0) {
-		struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
-		fd_set fds;
-
-		FD_ZERO(&fds);
-		FD_SET(sock, &fds);
-		if (select(sock + 1, &fds, NULL, NULL, &tv) <= 0)
-			return -1;
-		fromlen = sizeof(from);
-		n = recvfrom(sock, buf, size, MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
-	}
 	if (n < 0)
 		return -1;
 	if (n < (int)sizeof(*h) || h->magic[0] != 'P' || h->magic[1] != 'M' ||
-	    h->version != PM_VERSION || from.sin_port != htons(PM_PORT))
+	    h->version != PM_VERSION || port != htons(PM_PORT))
 		return 0;
-	*from_ip = from.sin_addr.s_addr;
 	return n;
+}
+
+/* Waits up to 50 ms for a message of this type, from `ip` if that is not 0.
+   Everything else is skipped: the picture may already be arriving. */
+static int expect(int sock, void *buf, int size, int type, int len, uint32_t ip, uint32_t *from_ip)
+{
+	const struct pm_header *h = buf;
+	uint32_t start = plat_ms(), passed;
+
+	while ((passed = plat_ms() - start) < 50) {
+		int n = receive(sock, buf, size, from_ip, 50 - passed);
+		if (n >= len && h->type == type && (!ip || *from_ip == ip))
+			return 1;
+	}
+	return 0;
 }
 
 int session_socket(void)
@@ -82,13 +118,14 @@ int session_discover(int sock, struct host *hosts, int max, uint32_t ms)
 	uint32_t start = plat_ms(), asked = 0, ip;
 	int count = 0, i;
 
+	net_flush();
 	header(&ask, PM_DISCOVER);
 	while (plat_ms() - start < ms) {
 		if (!asked || plat_ms() - asked > 400) {
 			asked = plat_ms() | 1;
 			send_to(sock, 0xffffffff, &ask, sizeof(ask));
 		}
-		if (receive(sock, &buf, sizeof(buf), &ip, 50) < (int)sizeof(buf.a) || buf.a.h.type != PM_ANNOUNCE)
+		if (!expect(sock, &buf, sizeof(buf), PM_ANNOUNCE, sizeof(buf.a), 0, &ip))
 			continue;
 		for (i = 0; i < count && hosts[i].ip != ip; i++)
 			;
@@ -132,6 +169,7 @@ int session_pair(int sock, uint32_t ip, const uint8_t key[16], const char *name,
 	uint32_t sent = 0, heard = plat_ms(), from;
 
 	memset(&msg, 0, sizeof(msg));
+	net_flush();
 	header(&msg.h, PM_PAIR);
 	memcpy(msg.key, key, 16);
 	snprintf(msg.name, sizeof(msg.name), "%s", name);
@@ -144,8 +182,7 @@ int session_pair(int sock, uint32_t ip, const uint8_t key[16], const char *name,
 			sent = plat_ms() | 1;
 			send_to(sock, ip, &msg, sizeof(msg));
 		}
-		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.r) || from != ip ||
-		    buf.r.h.type != PM_PAIR_RESULT)
+		if (!expect(sock, &buf, sizeof(buf), PM_PAIR_RESULT, sizeof(buf.r), ip, &from))
 			continue;
 		heard = plat_ms();
 		if (buf.r.status == PM_PAIR_OK)
@@ -161,6 +198,7 @@ int session_hello(int sock, uint32_t ip, const uint8_t key[16], struct pm_challe
 	struct pm_hello msg;
 	uint32_t start = plat_ms(), sent = 0, from;
 
+	net_flush();
 	header(&msg.h, PM_HELLO);
 	client_id(key, msg.client_id);
 	plat_random(msg.client_nonce, sizeof(msg.client_nonce));
@@ -171,8 +209,8 @@ int session_hello(int sock, uint32_t ip, const uint8_t key[16], struct pm_challe
 			sent = plat_ms() | 1;
 			send_to(sock, ip, &msg, sizeof(msg));
 		}
-		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.c) || from != ip ||
-		    buf.c.h.type != PM_CHALLENGE || memcmp(buf.c.client_nonce, msg.client_nonce, 16))
+		if (!expect(sock, &buf, sizeof(buf), PM_CHALLENGE, sizeof(buf.c), ip, &from) ||
+		    memcmp(buf.c.client_nonce, msg.client_nonce, 16))
 			continue;
 		*reply = buf.c;
 		if (reply->napps > PM_MAX_APPS)
@@ -192,6 +230,7 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 	uint32_t start = plat_ms(), sent = 0, from;
 
 	memset(&msg, 0, sizeof(msg));
+	net_flush();
 	header(&msg.h, PM_START);
 	client_id(key, msg.client_id);
 	memcpy(msg.client_nonce, challenge->client_nonce, 16);
@@ -214,8 +253,8 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 			sent = plat_ms() | 1;
 			send_to(sock, ip, &msg, sizeof(msg));
 		}
-		if (receive(sock, &buf, sizeof(buf), &from, 50) < (int)sizeof(buf.r) || from != ip ||
-		    buf.r.h.type != PM_STARTED || memcmp(buf.r.client_nonce, msg.client_nonce, 16))
+		if (!expect(sock, &buf, sizeof(buf), PM_STARTED, sizeof(buf.r), ip, &from) ||
+		    memcmp(buf.r.client_nonce, msg.client_nonce, 16))
 			continue;
 		if (buf.r.status != PM_OK)
 			return buf.r.status;
