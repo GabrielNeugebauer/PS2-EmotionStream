@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The client's receive path for Ethernet frames and its checksums. Needs gcc."""
+"""The client's receive path for Ethernet frames, its checksums, and what it makes of
+the controllers' buttons. Needs gcc."""
 import os
 import subprocess
 import tempfile
@@ -75,4 +76,5 @@ with tempfile.TemporaryDirectory() as tmp:
     source = os.path.join(tmp, "checksum.c")
     open(source, "w").write("#include <stdlib.h>\n#define adler32 zlib_adler32\n#include <zlib.h>\n#undef adler32\n" + CHECKSUM.replace("#include <zlib.h>\n", ""))
     build_and_run(tmp, source, "checksum", f"-I{ROOT}/client/src")
+    build_and_run(tmp, f"{ROOT}/tests/teststeady.c", "steady", f"-I{ROOT}/client/src")
 print("OK")

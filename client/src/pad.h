@@ -14,6 +14,9 @@ void pad_read(struct pm_pad out[2]);
 
 /* Whether there may be something new to read; costs next to nothing. */
 int pad_changed(void);
+
+/* Which reading of the controller pad_read() got: another number for each. */
+u32 pad_reading(int port);
 void pad_rumble(int port, u8 small, u8 large);
 
 /* For menus: buttons newly pressed on either controller since the last call,

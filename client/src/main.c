@@ -15,6 +15,7 @@
 #include "audio.h"
 #include "net.h"
 #include "pad.h"
+#include "steady.h"
 #include "save.h"
 #include "session.h"
 #include "sha256.h"
@@ -160,6 +161,8 @@ static int adjust(struct video_fit *f, u32 pressed, u16 held)
 #define INPUT_MS 20     /* without a change; longer than a picture, or changes would go twice */
 #define UNPLUGGED_MS 50
 
+static struct steady s_steady[2];
+
 static void input_thread(void *arg)
 {
 	struct pm_pad pad[2], sent[2], good[2];
@@ -171,6 +174,7 @@ static void input_thread(void *arg)
 	(void)arg;
 	memset(sent, 0, sizeof(sent));
 	memset(good, 0, sizeof(good));
+	memset(s_steady, 0, sizeof(s_steady));
 	s_input_cycles = 0;
 	while (s_running) {
 		u16 now, fresh;
@@ -194,6 +198,7 @@ static void input_thread(void *arg)
 			} else if (plat_ms() - good_ms[i] < UNPLUGGED_MS) {
 				pad[i] = good[i]; /* only busy for a moment */
 			}
+			steady_pad(&s_steady[i], &pad[i], pad_reading(i), plat_ms());
 		}
 		memcpy(s_pads, pad, sizeof(s_pads));
 		now = pad[0].buttons;
@@ -521,6 +526,9 @@ static void stream(struct result *res, u32 limit, const char *test)
 	if (!s_session.ended && res->delays) {
 		char text[108];
 
+		snprintf(text, sizeof(text), "D-pad: pressed %lu times, %lu false releases held back",
+			 UL(s_steady[0].presses + s_steady[1].presses), UL(s_steady[0].bounces + s_steady[1].bounces));
+		session_report(&s_session, text);
 		snprintf(text, sizeof(text), "delay: picture to screen %lu.%lu ms, input to screen %lu ms, shown %lu of %lu",
 			 UL(res->screen_us / res->delays / 1000), UL(res->screen_us / res->delays / 100 % 10),
 			 UL(res->inputs ? res->input_ms / res->inputs : 0), UL(res->shown), UL(res->frames));

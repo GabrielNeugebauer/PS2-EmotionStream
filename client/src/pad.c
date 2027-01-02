@@ -15,6 +15,7 @@ static struct {
 	u8 buf[256] __attribute__((aligned(64)));
 	int setup;
 	u8 small, large;
+	u32 reading;
 } s_pad[2];
 
 int pad_init(void)
@@ -67,17 +68,23 @@ static void configure(int port)
 
 /* PADMAN of rom0: writes the state of a controller to both halves of the first 128
    bytes in turns, and each begins with a counter. */
+static u32 count(int port)
+{
+	const volatile u32 *buf = UNCACHED_SEG(s_pad[port].buf);
+
+	return buf[0] + buf[16];
+}
+
+u32 pad_reading(int port)
+{
+	return s_pad[port].reading;
+}
+
 int pad_changed(void)
 {
 	static u32 seen;
-	u32 sum = 0;
-	int i;
+	u32 sum = count(0) + count(1);
 
-	for (i = 0; i < 2; i++) {
-		const volatile u32 *count = UNCACHED_SEG(s_pad[i].buf);
-
-		sum += count[0] + count[16];
-	}
 	if (sum == seen)
 		return 0;
 	seen = sum;
@@ -87,7 +94,7 @@ int pad_changed(void)
 void pad_read(struct pm_pad out[2])
 {
 	struct padButtonStatus st;
-	int i, state;
+	int i, state, ok, tries;
 
 	memset(out, 0, 2 * sizeof(*out));
 	for (i = 0; i < 2; i++) {
@@ -100,7 +107,12 @@ void pad_read(struct pm_pad out[2])
 			if (s_pad[i].setup != DONE)
 				configure(i);
 		}
-		if (!padRead(i, 0, &st) || st.ok)
+		tries = 0;
+		do { /* again if it was replaced meanwhile */
+			s_pad[i].reading = count(i);
+			ok = padRead(i, 0, &st) && !st.ok;
+		} while (s_pad[i].reading != count(i) && ++tries < 3);
+		if (!ok)
 			continue;
 		out[i].flags = PM_PAD_CONNECTED;
 		out[i].buttons = 0xffff ^ st.btns;
