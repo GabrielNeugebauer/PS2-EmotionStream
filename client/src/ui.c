@@ -393,10 +393,10 @@ int ui_menu(const char *title, const struct ui_item *items, int n, int *sel, con
 		for (i = first; i < n && item_y(items, first, i) + ROW <= height; i++)
 			;
 		ui_panel(ui_left, ui_top, width, item_y(items, first, i - 1) + ROW + PADDING);
-		if (first)
-			arrow(ui_right - 12, ui_top + 9, 0, -1, COL_DIM);
+		if (first) /* there is more */
+			arrow((ui_left + ui_right) / 2, ui_top + 4, 0, -1, COL_TITLE);
 		if (i < n)
-			arrow(ui_right - 12, ui_top + item_y(items, first, i - 1) + ROW + 5, 0, 1, COL_DIM);
+			arrow((ui_left + ui_right) / 2, ui_top + item_y(items, first, i - 1) + ROW + 12, 0, 1, COL_TITLE);
 
 		y = item_y(items, first, *sel);
 		bar = bar < 0 || fabsf(y - bar) < 1 ? y : bar + (y - bar) * .4f;

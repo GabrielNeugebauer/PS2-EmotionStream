@@ -11,7 +11,6 @@
 #include <gs_psm.h>
 #include <kernel.h>
 #include <malloc.h>
-#include <math.h>
 #include <packet.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,7 +60,6 @@ static int s_aspect;
 static volatile int s_flip_pending = -1;
 static volatile u32 s_drawing; /* number of the picture that the GS works on, or 0 */
 static volatile u32 s_vsync_at; /* cpu_ticks() */
-static volatile u32 s_frames;   /* vertical blanks so far */
 static int s_flip_sema = -1;
 
 /* DMA chains for each of the two pictures that the decoder writes in turn. There is one
@@ -132,7 +130,6 @@ static void wait_drawn(void)
 static int vsync_handler(int cause)
 {
 	(void)cause;
-	s_frames++;
 	s_vsync_at = cpu_ticks();
 	if (s_flip_pending >= 0 && showable()) {
 		framebuffer_t *fb = &s_fb[s_flip_pending];
@@ -477,10 +474,10 @@ static void upload_video_cluts(void)
 static void upload_clut(void)
 {
 	/* red, green, blue, and 128 for opaque */
-	static const u8 grounds[4][4] = {{16, 24, 64, 0}, {16, 24, 64, 100}, {32, 92, 224, 128}, {44, 56, 108, 128}};
+	static const u8 grounds[4][4] = {{28, 38, 88, 0}, {28, 38, 88, 116}, {32, 92, 224, 128}, {44, 56, 108, 128}};
 	static const u8 colors[8][4] = {
 		[COL_TEXT] = {244, 247, 255, 128}, [COL_DIM] = {158, 172, 216, 128}, [COL_TITLE] = {112, 196, 255, 128},
-		[COL_BAD] = {255, 112, 112, 128}, [COL_GOOD] = {104, 226, 158, 128}, [COL_PANEL] = {16, 24, 64, 100},
+		[COL_BAD] = {255, 112, 112, 128}, [COL_GOOD] = {104, 226, 158, 128}, [COL_PANEL] = {28, 38, 88, 116},
 		[COL_SELECT] = {32, 92, 224, 128}, [COL_PINK] = {244, 142, 208, 128},
 	};
 	static u32 clut[256] __attribute__((aligned(64)));
@@ -792,58 +789,25 @@ static qword_t *draw_ui(qword_t *q, int y, int n)
 	return from < to ? draw_picture(q, &ui, r, from, to, 1, GS_SET_ALPHA(0, 1, 0, 1, 0)) : q;
 }
 
-static qword_t *vertex(qword_t *q, int x, int y, u32 rgb, int alpha)
+static qword_t *vertex(qword_t *q, int x, int y, u32 rgb)
 {
-	q = reg(q, GS_REG_RGBAQ, GS_SET_RGBAQ(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, alpha, 0x3f800000));
+	q = reg(q, GS_REG_RGBAQ, GS_SET_RGBAQ(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, 128, 0x3f800000));
 	return reg(q, GS_REG_XYZ2, GS_SET_XYZ((2048 << 4) + x, (2048 << 4) + y, 0)); /* x and y in 1/16 pixels */
 }
 
-/* Behind the menus: night blue, and slow ribbons of light. */
-#define RIBBONS 4
-#define RIBBON_STEPS 48
+/* Behind the menus: night blue, a little darker towards the bottom. */
 static qword_t *draw_background(qword_t *q)
 {
-	static const struct {
-		u32 rgb;
-		float y, height, speed, length, width;
-	} ribbon[RIBBONS] = {
-		{0x2848d8, .62f, .10f, .21f, 1.1f, .30f},
-		{0x2090f0, .68f, .08f, -.17f, 1.6f, .20f},
-		{0x6838d8, .56f, .12f, .13f, .9f, .26f},
-		{0x50c8ff, .66f, .09f, .29f, 1.3f, .07f},
-	};
-	float t = s_frames / (float)video_refresh();
-	int i, k, side, w = s_width << 4, h = s_height << 4;
+	int w = s_width << 4, h = s_height << 4;
 
-	PACK_GIFTAG(q, GIF_SET_TAG(3 + 2 * 6, 0, 0, 0, 0, 1), GIF_REG_AD);
+	PACK_GIFTAG(q, GIF_SET_TAG(2 + 2 * 4, 0, 0, 0, 0, 1), GIF_REG_AD);
 	q++;
 	q = reg(q, GS_REG_TEST_1, GS_SET_TEST(0, 7, 0, 0, 0, 0, 1, 1));
-	q = reg(q, GS_REG_ALPHA_1, GS_SET_ALPHA(0, 2, 0, 1, 0)); /* add */
 	q = reg(q, GS_REG_PRIM, GS_SET_PRIM(4, 1, 0, 0, 0, 0, 0, 0, 0));
-	for (i = 0; i < 3; i++) {
-		static const u32 sky[3] = {0x0c1240, 0x0a0e30, 0x04050f};
-
-		q = vertex(q, 0, h * i / 2, sky[i], 128);
-		q = vertex(q, w, h * i / 2, sky[i], 128);
-	}
-	for (i = 0; i < RIBBONS; i++) {
-		/* Brightest along a line, and nothing at both edges. */
-		for (side = -1; side <= 1; side += 2) {
-			PACK_GIFTAG(q, GIF_SET_TAG(1 + 4 * (RIBBON_STEPS + 1), 0, 0, 0, 0, 1), GIF_REG_AD);
-			q++;
-			q = reg(q, GS_REG_PRIM, GS_SET_PRIM(4, 1, 0, 0, 1, 0, 0, 0, 0));
-			for (k = 0; k <= RIBBON_STEPS; k++) {
-				float x = k / (float)RIBBON_STEPS, a = 6.2832f * ribbon[i].length * x + t * ribbon[i].speed * 2;
-				float y = ribbon[i].y + ribbon[i].height * (sinf(a + i) + .5f * sinf(a * .53f - t * ribbon[i].speed + 2 * i));
-				float edge = y + side * ribbon[i].width * (.55f + .45f * sinf(a * .7f + 3 * i)) * (side < 0 ? .25f : 1);
-				int bright = 26 + 22 * sinf(a * .8f + 2 * i);
-
-				q = vertex(q, w * x, h * y, ribbon[i].rgb, bright);
-				q = vertex(q, w * x, h * edge, ribbon[i].rgb, 0);
-			}
-		}
-	}
-	return q;
+	q = vertex(q, 0, 0, 0x0c1236);
+	q = vertex(q, w, 0, 0x0c1236);
+	q = vertex(q, 0, h, 0x070a1e);
+	return vertex(q, w, h, 0x070a1e);
 }
 
 /* Where the video goes on the screen. */

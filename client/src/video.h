@@ -52,7 +52,7 @@ int video_decode(const u8 *data, u32 size, int show, video_wait wait, void *arg)
 void video_set_fit(const struct video_fit *fit, int aspect);
 
 /* What video_present() shows with show_ui: a menu, which covers the whole screen and has
-   a moving background, or a box of `w` x `h` pixels in the top left corner, which goes over the
+   a background, or a box of `w` x `h` pixels in the top left corner, which goes over the
    video. `w` is a multiple of 16. The canvas must be 64-byte aligned, without gaps
    between its rows. */
 #define UI_BOX_W 640
