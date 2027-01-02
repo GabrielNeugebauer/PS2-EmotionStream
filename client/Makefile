@@ -5,14 +5,14 @@ endif
 
 EE_BIN = emotionstream.elf
 IRX = ps2dev9 netman smap freesd audsrv
-OBJ = main ui save net session rx sha256 audio pad video
+OBJ = main ui font save net session rx sha256 audio pad video
 
 EE_OBJS = $(OBJ:%=build/%.o) $(IRX:%=build/%_irx.o) build/rpc_server.o $(MPEG_OBJS)
 MPEG_OBJS = build/libmpeg.o build/libmpeg_mc.o
-TEST_OBJS = build/selftest.o build/clip.o build/video.o build/rx.o $(MPEG_OBJS)
+TEST_OBJS = build/selftest.o build/clip.o build/video.o build/ui.o build/font.o build/rx.o $(MPEG_OBJS)
 
 EE_CFLAGS = -std=gnu11 -Wextra -Ivendor/libmpeg -Isrc -MMD -MP
-EE_LIBS = -laudsrv -lpad -lmc -lnetman -lps2ip -lpatches -ldraw -lgraph -ldma -lpacket -ldebug
+EE_LIBS = -lm -laudsrv -lpad -lmc -lnetman -lps2ip -lpatches -ldraw -lgraph -ldma -lpacket
 
 all: $(EE_BIN)
 	$(EE_STRIP) $(EE_BIN)

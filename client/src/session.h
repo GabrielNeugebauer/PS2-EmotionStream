@@ -46,13 +46,14 @@ struct session {
 
 enum { SESSION_OK = 0, SESSION_NOT_PAIRED = 1, SESSION_BUSY = 2, SESSION_FAILED = 3, SESSION_TIMEOUT = 4, SESSION_CANCELLED = 5 };
 
-/* Return nonzero from a wait callback to cancel. Called every ~50 ms. */
+/* Return nonzero from a wait callback to cancel. Called every few milliseconds. */
 typedef int (*wait_fn)(void *arg);
 
 int session_socket(void);
 
-/* Ask the network for hosts for `ms` milliseconds. Returns how many answered. */
-int session_discover(int sock, struct host *hosts, int max, uint32_t ms);
+/* Ask the network for hosts for `ms` milliseconds. Returns how many answered.
+   Cancelling only ends it sooner. */
+int session_discover(int sock, struct host *hosts, int max, uint32_t ms, wait_fn wait, void *arg);
 
 /* The number the user has to type on the host. */
 uint32_t session_pin(const uint8_t key[16]);

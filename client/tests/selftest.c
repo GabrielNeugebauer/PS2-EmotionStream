@@ -7,7 +7,7 @@
 #include <timer.h>
 
 #include "../src/rx.h"
-#include "../src/video.h"
+#include "../src/ui.h"
 #include "libmpeg.h"
 
 extern unsigned char clip[];
@@ -30,18 +30,15 @@ int __wrap_MPEG_DecodeAccessUnit(void)
 /* One line of text over the picture. */
 static void show(const char *s)
 {
-	extern const u8 msx[];
-	static u8 canvas[UI_MAX_W * UI_MAX_H];
-	int x, i, j;
+	struct ui_overlay o = {.n = 1};
 
-	memset(canvas, COL_NONE, sizeof(canvas));
-	memset(canvas + UI_MAX_W * 8, COL_BACK, UI_MAX_W * 12);
-	for (x = 8; *s; s++, x += 8)
-		for (j = 0; j < 8; j++)
-			for (i = 0; i < 8; i++)
-				if (msx[(u8)*s * 8 + j] & (0x80 >> i))
-					canvas[(10 + j) * UI_MAX_W + x + i] = COL_TEXT;
-	video_set_ui(canvas);
+	snprintf(o.line[0], sizeof(o.line[0]), "%s", s);
+	ui_overlay(&o);
+}
+
+u32 pad_pressed(void) /* for ui.c */
+{
+	return 0;
 }
 
 uint32_t plat_ticks(void)

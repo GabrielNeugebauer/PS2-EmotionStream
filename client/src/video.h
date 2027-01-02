@@ -8,14 +8,16 @@
    adapter; the normal signal works with everything. */
 enum video_mode { VIDEO_1080I = 1, VIDEO_SD };
 
-/* The canvas for menus is drawn at twice its size, so its own size depends on
-   the mode. Rows are always UI_MAX_W bytes apart. */
-#define UI_MAX_W 480
-#define UI_MAX_H 270
+/* The screen in pixels. Menus are drawn one to one. */
+#define UI_MAX_W 960
+#define UI_MAX_H 540
 extern int video_ui_w, video_ui_h;
 
-/* Colours of the UI layer, which has one byte per pixel. */
-enum { COL_NONE, COL_BACK, COL_BAR, COL_DIM, COL_TEXT, COL_TITLE, COL_BAD, COL_GLASS };
+/* A pixel of the UI layer: what is behind (UI_GROUND), what is drawn on it (enum color),
+   and how much of the pixel that covers, from 0 to 7. */
+enum ground { ON_SCREEN, ON_PANEL, ON_SELECT, ON_TRACK };
+enum color { COL_TEXT, COL_DIM, COL_TITLE, COL_BAD, COL_GOOD, COL_PANEL, COL_SELECT, COL_PINK };
+#define UI_PIXEL(ground, color, cover) ((ground) << 6 | (color) << 3 | (cover))
 
 /* How the picture is laid out on the TV. */
 #define FIT_MIN 70
@@ -49,8 +51,16 @@ int video_decode(const u8 *data, u32 size, int show, video_wait wait, void *arg)
    to cover the whole screen. May be called at any time. */
 void video_set_fit(const struct video_fit *fit, int aspect);
 
-/* Upload the canvas as the UI layer. */
-void video_set_ui(const u8 *canvas);
+/* What video_present() shows with show_ui: a menu, which covers the whole screen and has
+   a moving background, or a box of `w` x `h` pixels in the top left corner, which goes over the
+   video. `w` is a multiple of 16. The canvas must be 64-byte aligned, without gaps
+   between its rows. */
+#define UI_BOX_W 640
+#define UI_BOX_H 192
+#define UI_BOX_X 48
+#define UI_BOX_Y 36
+void video_set_menu(const u8 *canvas);
+void video_set_box(const u8 *canvas, int w, int h);
 
 /* In cpu_ticks(). */
 struct video_timing {

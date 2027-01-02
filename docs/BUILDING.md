@@ -20,6 +20,9 @@ If you already have ps2dev, set `PS2DEV` before sourcing `env.sh`.
 The IOP modules (network, sound) are built into the ELF, so it is the only file
 the console needs.
 
+The fonts are in `client/src/font.c`. `client/tools/make_font.py` makes that file, and
+is only needed to change them.
+
 ## Windows host
 
 It is cross-compiled on Linux (x86-64):

@@ -369,7 +369,7 @@ int __wrap_ui_menu(const char *title, const struct ui_item *items, int n, int *s
 
 	(void)frames;
 	snprintf(text, sizeof(text), "%d.%d direct %d unread %d%s", round, visits, s_direct, s_worst, s_worst > BUFFERS ? " FROZEN" : "");
-	if (!strncmp(title, "Choose", 6)) {
+	if (title && !strncmp(title, "Choose", 6)) {
 		/* a stream, the speed test, back; and the other way around */
 		int step = (visits++ + round) % 2;
 		if (visits <= 2)

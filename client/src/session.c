@@ -94,15 +94,17 @@ static int receive(int sock, const uint8_t **data, uint32_t *from_ip, int wait_m
 	return n;
 }
 
-/* Waits up to 50 ms for a message of this type, from `ip` if that is not 0.
+#define WAIT_MS 5 /* so that what wait_fn shows can move smoothly */
+
+/* Waits up to WAIT_MS for a message of this type, from `ip` if that is not 0.
    Everything else is skipped: the picture may already be arriving. */
 static int expect(int sock, void *buf, int size, int type, int len, uint32_t ip, uint32_t *from_ip)
 {
 	uint32_t start = plat_ms(), passed;
 	const uint8_t *data;
 
-	while ((passed = plat_ms() - start) < 50) {
-		int n = receive(sock, &data, from_ip, 50 - passed);
+	while ((passed = plat_ms() - start) < WAIT_MS) {
+		int n = receive(sock, &data, from_ip, WAIT_MS - passed);
 		if (n >= len && ((const struct pm_header *)data)->type == type && (!ip || *from_ip == ip)) {
 			memcpy(buf, data, n < size ? n : size);
 			return 1;
@@ -121,7 +123,7 @@ int session_socket(void)
 	return sock;
 }
 
-int session_discover(int sock, struct host *hosts, int max, uint32_t ms)
+int session_discover(int sock, struct host *hosts, int max, uint32_t ms, wait_fn wait, void *arg)
 {
 	union { struct pm_announce a; uint8_t raw[PM_MAX_PACKET]; } buf;
 	struct pm_header ask;
@@ -130,7 +132,7 @@ int session_discover(int sock, struct host *hosts, int max, uint32_t ms)
 
 	net_flush();
 	header(&ask, PM_DISCOVER);
-	while (plat_ms() - start < ms) {
+	while (plat_ms() - start < ms && !(wait && wait(arg))) {
 		if (!asked || plat_ms() - asked > 400) {
 			asked = stamp(plat_ms());
 			send_to(sock, 0xffffffff, &ask, sizeof(ask));

@@ -11,6 +11,7 @@
 #include <gs_psm.h>
 #include <kernel.h>
 #include <malloc.h>
+#include <math.h>
 #include <packet.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,8 +37,7 @@
    takes 2.7 times the memory. */
 #define PAGE 2048 /* the unit of buffer addresses here, in words */
 #define PAGES 512
-#define UI_TBW 8  /* 4-bit textures need an even number here */
-#define UI_PAGES 12
+#define UI_PAGES 15 /* for a box of UI_BOX_W x UI_BOX_H; menus use the memory of the video */
 #define STRIP 64
 #define BAND 192 /* lines drawn at a time in 1080i, because they have to be converted */
 #define BAND_SD 64
@@ -61,6 +61,7 @@ static int s_aspect;
 static volatile int s_flip_pending = -1;
 static volatile u32 s_drawing; /* number of the picture that the GS works on, or 0 */
 static volatile u32 s_vsync_at; /* cpu_ticks() */
+static volatile u32 s_frames;   /* vertical blanks so far */
 static int s_flip_sema = -1;
 
 /* DMA chains for each of the two pictures that the decoder writes in turn. There is one
@@ -77,7 +78,9 @@ static packet_t *s_ui_upload, *s_draw;
 static int s_w, s_h, s_have_video;
 static const void *s_fresh; /* decoded, but not uploaded yet */
 static const void *s_sent;  /* uploaded last */
-static u8 *s_ui_pixels;
+static struct {
+	int vram, tbw, x, y, w, h, menu;
+} s_ui; /* the UI layer */
 static int s_drawable; /* the video fits into its textures */
 
 /* Current access unit, consumed by feed_ipu(). */
@@ -129,6 +132,7 @@ static void wait_drawn(void)
 static int vsync_handler(int cause)
 {
 	(void)cause;
+	s_frames++;
 	s_vsync_at = cpu_ticks();
 	if (s_flip_pending >= 0 && showable()) {
 		framebuffer_t *fb = &s_fb[s_flip_pending];
@@ -385,25 +389,30 @@ static void *on_sequence(void *arg, MPEGSequenceInfo *info)
 	return &s_w; /* anything but NULL */
 }
 
-static void build_ui_upload(void)
+static void upload_ui(const u8 *canvas)
 {
 	qword_t *q = s_ui_upload->data;
+	int qwc = s_ui.w * s_ui.h / 16;
 
+	if (!qwc)
+		return;
+	dma_channel_wait(DMA_CHANNEL_GIF, 0);
+	SyncDCache((void *)canvas, (void *)(canvas + qwc * 16));
 	DMATAG_CNT(q, 6, 0, 0, 0);
 	q++;
 	PACK_GIFTAG(q, GIF_SET_TAG(4, 0, 0, 0, 0, 1), GIF_REG_AD);
 	q++;
-	PACK_GIFTAG(q, GS_SET_BITBLTBUF(0, 0, 0, s_ui_vram >> 6, UI_TBW, GS_PSM_4), GS_REG_BITBLTBUF);
+	PACK_GIFTAG(q, GS_SET_BITBLTBUF(0, 0, 0, s_ui.vram >> 6, s_ui.tbw, GS_PSM_8), GS_REG_BITBLTBUF);
 	q++;
 	PACK_GIFTAG(q, GS_SET_TRXPOS(0, 0, 0, 0, 0), GS_REG_TRXPOS);
 	q++;
-	PACK_GIFTAG(q, GS_SET_TRXREG(video_ui_w, video_ui_h), GS_REG_TRXREG);
+	PACK_GIFTAG(q, GS_SET_TRXREG(s_ui.w, s_ui.h), GS_REG_TRXREG);
 	q++;
 	PACK_GIFTAG(q, GS_SET_TRXDIR(0), GS_REG_TRXDIR);
 	q++;
-	PACK_GIFTAG(q, GIF_SET_TAG(video_ui_w * video_ui_h / 32, 1, 0, 0, 2, 0), 0);
+	PACK_GIFTAG(q, GIF_SET_TAG(qwc, 1, 0, 0, 2, 0), 0);
 	q++;
-	DMATAG_REF(q, video_ui_w * video_ui_h / 32, (u32)s_ui_pixels, 0, 0, 0);
+	DMATAG_REF(q, qwc, (u32)canvas, 0, 0, 0);
 	q++;
 	DMATAG_END(q, 2, 0, 0, 0);
 	q++;
@@ -413,6 +422,8 @@ static void build_ui_upload(void)
 	q++;
 	s_ui_upload->qwc = q - s_ui_upload->data;
 	SyncDCache(s_ui_upload->data, q);
+	dma_channel_send_chain(DMA_CHANNEL_GIF, s_ui_upload->data, s_ui_upload->qwc, 0, 0);
+	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 }
 
 /* The layers of the video. BT.601, like what the IPU does. */
@@ -420,7 +431,13 @@ enum { LAYER_Y, LAYER_CB_ADD, LAYER_CR_ADD, LAYER_CB_SUB, LAYER_CR_SUB, LAYERS }
 
 static int clut_vram(int layer)
 {
-	return s_clut_vram + (1 + 4 * layer) * 64; /* after the one of the UI */
+	return s_clut_vram + 4 * (1 + layer) * 64; /* after the one of the UI */
+}
+
+/* The order that the GS wants the 256 colours in. */
+static int clut_place(int i)
+{
+	return (i & ~0x18) | (i & 8) << 1 | (i & 16) >> 1;
 }
 
 static void upload_video_cluts(void)
@@ -446,7 +463,7 @@ static void upload_video_cluts(void)
 				x = x < 0 ? 0 : (x + 500) / 1000;
 				v = v << 8 | (x > 255 ? 255 : x);
 			}
-			clut[(i & ~0x18) | (i & 8) << 1 | (i & 16) >> 1] = v; /* the order that the GS wants */
+			clut[clut_place(i)] = v;
 		}
 		SyncDCache(clut, clut + 256);
 		q = draw_texture_transfer(q, clut, 16, 16, GS_PSM_32, clut_vram(layer), 64);
@@ -456,16 +473,31 @@ static void upload_video_cluts(void)
 	}
 }
 
+/* Every ground with every colour on it, in eight steps. */
 static void upload_clut(void)
 {
-	static u32 clut[16] __attribute__((aligned(64))) = {
-		[COL_NONE] = 0x00000000, [COL_BACK] = 0x80201008, [COL_BAR] = 0x80683818, [COL_DIM] = 0x80606060,
-		[COL_TEXT] = 0x80f8f8f8, [COL_TITLE] = 0x80f8c850, [COL_BAD] = 0x805050f8, [COL_GLASS] = 0x60180c04,
+	/* red, green, blue, and 128 for opaque */
+	static const u8 grounds[4][4] = {{16, 24, 64, 0}, {16, 24, 64, 100}, {32, 92, 224, 128}, {44, 56, 108, 128}};
+	static const u8 colors[8][4] = {
+		[COL_TEXT] = {244, 247, 255, 128}, [COL_DIM] = {158, 172, 216, 128}, [COL_TITLE] = {112, 196, 255, 128},
+		[COL_BAD] = {255, 112, 112, 128}, [COL_GOOD] = {104, 226, 158, 128}, [COL_PANEL] = {16, 24, 64, 100},
+		[COL_SELECT] = {32, 92, 224, 128}, [COL_PINK] = {244, 142, 208, 128},
 	};
+	static u32 clut[256] __attribute__((aligned(64)));
 	qword_t *q = s_draw->data;
+	int i, k;
 
-	SyncDCache(clut, clut + 16);
-	q = draw_texture_transfer(q, clut, 8, 2, GS_PSM_32, s_clut_vram, 64);
+	for (i = 0; i < 256; i++) {
+		const u8 *g = grounds[i >> 6], *c = colors[i >> 3 & 7];
+		int cover = i & 7, a = g[3] * (7 - cover) + c[3] * cover;
+		u32 v = a / 7;
+
+		for (k = 2; k >= 0; k--) /* whatever is transparent has no say in the colour */
+			v = v << 8 | (a ? (g[k] * g[3] * (7 - cover) + c[k] * c[3] * cover) / a : 0);
+		clut[clut_place(i)] = v;
+	}
+	SyncDCache(clut, clut + 256);
+	q = draw_texture_transfer(q, clut, 16, 16, GS_PSM_32, s_clut_vram, 64);
 	q = draw_texture_flush(q);
 	dma_channel_send_chain(DMA_CHANNEL_GIF, s_draw->data, q - s_draw->data, 0, 0);
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
@@ -480,16 +512,15 @@ static void start_mode(enum video_mode mode)
 	if (mode == VIDEO_1080I) {
 		s_width = 960;
 		s_height = 540;
-		video_ui_w = 480;
-		video_ui_h = 270;
 		buffer_pages = pages(s_width, s_height, 1);
 	} else {
 		s_width = 704;
 		s_height = s_pal ? 512 : 480;
-		video_ui_w = 320;
-		video_ui_h = 224;
 		buffer_pages = pages(s_width, s_height, 0);
 	}
+	video_ui_w = s_width;
+	video_ui_h = s_height;
+	memset(&s_ui, 0, sizeof(s_ui));
 	for (i = 0; i < 2; i++) {
 		s_fb[i].width = s_width;
 		s_fb[i].height = s_height;
@@ -508,7 +539,6 @@ static void start_mode(enum video_mode mode)
 	s_video_vram = page * PAGE;
 	s_video_pages = PAGES - page;
 	forget_video();
-	build_ui_upload();
 
 	if (mode == VIDEO_1080I) {
 		graph_set_mode(GRAPH_MODE_INTERLACED, GRAPH_MODE_HDTV_1080I, GRAPH_MODE_FRAME, GRAPH_DISABLE);
@@ -538,12 +568,11 @@ int video_init(enum video_mode mode)
 
 	/* The buffers below are written by the CPU once and then only read or
 	   written by DMA, so a single cache write-back is enough. */
-	s_ui_pixels = memalign(64, UI_MAX_W * UI_MAX_H / 2);
 	s_upload[0].chain = packet_init(UPLOAD_QWC, PACKET_NORMAL);
 	s_upload[1].chain = packet_init(UPLOAD_QWC, PACKET_NORMAL);
 	s_ui_upload = packet_init(16, PACKET_NORMAL);
 	s_draw = packet_init(4096, PACKET_NORMAL);
-	if (!s_ui_pixels || !s_upload[0].chain || !s_upload[1].chain || !s_ui_upload || !s_draw)
+	if (!s_upload[0].chain || !s_upload[1].chain || !s_ui_upload || !s_draw)
 		return -1;
 
 	for (i = 0; i < (int)sizeof(s_padding); i += 4) {
@@ -630,23 +659,30 @@ int video_decode(const u8 *data, u32 size, int show, video_wait wait, void *arg)
 	return ok;
 }
 
-void video_set_ui(const u8 *canvas)
+void video_set_menu(const u8 *canvas)
 {
-	u8 *out = s_ui_pixels;
-	int x, y;
+	/* in place of the video, which needs more */
+	s_have_video = 0;
+	s_fresh = s_sent = s_partial = NULL;
+	s_ui.vram = s_video_vram;
+	s_ui.tbw = (video_ui_w + 127) / 128 * 2;
+	s_ui.x = s_ui.y = 0;
+	s_ui.w = video_ui_w;
+	s_ui.h = video_ui_h;
+	s_ui.menu = 1;
+	upload_ui(canvas);
+}
 
-	dma_channel_wait(DMA_CHANNEL_GIF, 0);
-	for (y = 0; y < video_ui_h; y++, canvas += UI_MAX_W)
-		for (x = 0; x < video_ui_w; x += 8, out += 4) {
-			u64 __attribute__((may_alias)) v = *(const u64 __attribute__((may_alias)) *)&canvas[x];
-
-			v = (v | v >> 4) & 0x00ff00ff00ff00ffull;
-			v = (v | v >> 8) & 0x0000ffff0000ffffull;
-			*(u32 __attribute__((may_alias)) *)out = v | v >> 16;
-		}
-	SyncDCache(s_ui_pixels, out);
-	dma_channel_send_chain(DMA_CHANNEL_GIF, s_ui_upload->data, s_ui_upload->qwc, 0, 0);
-	dma_channel_wait(DMA_CHANNEL_GIF, 0);
+void video_set_box(const u8 *canvas, int w, int h)
+{
+	s_ui.vram = s_ui_vram;
+	s_ui.tbw = UI_BOX_W / 64;
+	s_ui.x = UI_BOX_X;
+	s_ui.y = UI_BOX_Y;
+	s_ui.w = w;
+	s_ui.h = h;
+	s_ui.menu = 0;
+	upload_ui(canvas);
 }
 
 struct rect {
@@ -670,7 +706,9 @@ struct picture {
    every line crosses many pages. `blend` is a value for ALPHA_1, or 0. */
 static qword_t *draw_picture(qword_t *q, const struct picture *p, struct rect r, int from, int to, int ui, u64 blend)
 {
-	int i, n = ui ? 1 : (r.w + STRIP - 1) / STRIP;
+	int i, n = (r.w + STRIP - 1) / STRIP;
+	/* Without the filter, stay away from the border between two pixels. */
+	int u = p->smooth ? 0 : -4, v = p->top * 16 + u;
 
 	PACK_GIFTAG(q, GIF_SET_TAG(6 + 4 * n, 0, 0, 0, 0, 1), GIF_REG_AD);
 	q++;
@@ -687,9 +725,9 @@ static qword_t *draw_picture(qword_t *q, const struct picture *p, struct rect r,
 		int a = r.w * i / n, b = r.w * (i + 1) / n;
 
 		/* Pixel centres are mapped to where they belong in the texture. */
-		q = reg(q, GS_REG_UV, GS_SET_UV((2 * a + 1) * p->w * 8 / r.w, p->top * 16 + (2 * from + 1) * p->h * 8 / r.h));
+		q = reg(q, GS_REG_UV, GS_SET_UV((2 * a + 1) * p->w * 8 / r.w + u, (2 * from + 1) * p->h * 8 / r.h + v));
 		q = reg(q, GS_REG_XYZ2, GS_SET_XYZ((2048 + r.x + a) << 4, (2048 + r.y + from) << 4, 0));
-		q = reg(q, GS_REG_UV, GS_SET_UV((2 * b + 1) * p->w * 8 / r.w, p->top * 16 + (2 * to + 1) * p->h * 8 / r.h));
+		q = reg(q, GS_REG_UV, GS_SET_UV((2 * b + 1) * p->w * 8 / r.w + u, (2 * to + 1) * p->h * 8 / r.h + v));
 		q = reg(q, GS_REG_XYZ2, GS_SET_XYZ((2048 + r.x + b) << 4, (2048 + r.y + to) << 4, 0));
 	}
 	return q;
@@ -747,11 +785,65 @@ static qword_t *draw_video(qword_t *q, const framebuffer_t *fb, struct rect r, i
 
 static qword_t *draw_ui(qword_t *q, int y, int n)
 {
-	struct picture ui = {s_ui_vram, UI_TBW, GS_PSM_4, s_clut_vram, video_ui_w, video_ui_h, 0, 0};
-	struct rect r = {(s_width - 2 * video_ui_w) / 2, (s_height - 2 * video_ui_h) / 2, 2 * video_ui_w, 2 * video_ui_h};
+	struct picture ui = {s_ui.vram, s_ui.tbw, GS_PSM_8, s_clut_vram, s_ui.w, s_ui.h, 0, 0};
+	struct rect r = {s_ui.x, s_ui.y, s_ui.w, s_ui.h};
 	int from = y > r.y ? y - r.y : 0, to = y + n < r.y + r.h ? y + n - r.y : r.h;
 
 	return from < to ? draw_picture(q, &ui, r, from, to, 1, GS_SET_ALPHA(0, 1, 0, 1, 0)) : q;
+}
+
+static qword_t *vertex(qword_t *q, int x, int y, u32 rgb, int alpha)
+{
+	q = reg(q, GS_REG_RGBAQ, GS_SET_RGBAQ(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, alpha, 0x3f800000));
+	return reg(q, GS_REG_XYZ2, GS_SET_XYZ((2048 << 4) + x, (2048 << 4) + y, 0)); /* x and y in 1/16 pixels */
+}
+
+/* Behind the menus: night blue, and slow ribbons of light. */
+#define RIBBONS 4
+#define RIBBON_STEPS 48
+static qword_t *draw_background(qword_t *q)
+{
+	static const struct {
+		u32 rgb;
+		float y, height, speed, length, width;
+	} ribbon[RIBBONS] = {
+		{0x2848d8, .62f, .10f, .21f, 1.1f, .30f},
+		{0x2090f0, .68f, .08f, -.17f, 1.6f, .20f},
+		{0x6838d8, .56f, .12f, .13f, .9f, .26f},
+		{0x50c8ff, .66f, .09f, .29f, 1.3f, .07f},
+	};
+	float t = s_frames / (float)video_refresh();
+	int i, k, side, w = s_width << 4, h = s_height << 4;
+
+	PACK_GIFTAG(q, GIF_SET_TAG(3 + 2 * 6, 0, 0, 0, 0, 1), GIF_REG_AD);
+	q++;
+	q = reg(q, GS_REG_TEST_1, GS_SET_TEST(0, 7, 0, 0, 0, 0, 1, 1));
+	q = reg(q, GS_REG_ALPHA_1, GS_SET_ALPHA(0, 2, 0, 1, 0)); /* add */
+	q = reg(q, GS_REG_PRIM, GS_SET_PRIM(4, 1, 0, 0, 0, 0, 0, 0, 0));
+	for (i = 0; i < 3; i++) {
+		static const u32 sky[3] = {0x0c1240, 0x0a0e30, 0x04050f};
+
+		q = vertex(q, 0, h * i / 2, sky[i], 128);
+		q = vertex(q, w, h * i / 2, sky[i], 128);
+	}
+	for (i = 0; i < RIBBONS; i++) {
+		/* Brightest along a line, and nothing at both edges. */
+		for (side = -1; side <= 1; side += 2) {
+			PACK_GIFTAG(q, GIF_SET_TAG(1 + 4 * (RIBBON_STEPS + 1), 0, 0, 0, 0, 1), GIF_REG_AD);
+			q++;
+			q = reg(q, GS_REG_PRIM, GS_SET_PRIM(4, 1, 0, 0, 1, 0, 0, 0, 0));
+			for (k = 0; k <= RIBBON_STEPS; k++) {
+				float x = k / (float)RIBBON_STEPS, a = 6.2832f * ribbon[i].length * x + t * ribbon[i].speed * 2;
+				float y = ribbon[i].y + ribbon[i].height * (sinf(a + i) + .5f * sinf(a * .53f - t * ribbon[i].speed + 2 * i));
+				float edge = y + side * ribbon[i].width * (.55f + .45f * sinf(a * .7f + 3 * i)) * (side < 0 ? .25f : 1);
+				int bright = 26 + 22 * sinf(a * .8f + 2 * i);
+
+				q = vertex(q, w * x, h * y, ribbon[i].rgb, bright);
+				q = vertex(q, w * x, h * edge, ribbon[i].rgb, 0);
+			}
+		}
+	}
+	return q;
 }
 
 /* Where the video goes on the screen. */
@@ -786,7 +878,7 @@ static u32 draw_time(const struct rect *to, int show_video, int show_ui, int par
 		int left;
 		u32 first, all;
 	} times[MAX_PARTS + 1], *t;
-	int now[9] = {to->x, to->y, to->w, to->h, show_video ? s_w : 0, s_h, show_ui, s_mode, 1}, i;
+	int now[9] = {to->x, to->y, to->w, to->h, show_video ? s_w : 0, s_h, show_ui ? s_ui.w : 0, s_mode, 1 + (show_ui ? s_ui.h : 0)}, i;
 
 	if (memcmp(now, last, sizeof(now))) {
 		memcpy(last, now, sizeof(now));
@@ -840,6 +932,8 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 	}
 	if (!show_video || to.w < s_width || to.h < s_height)
 		q = draw_clear(q, 0, 0, 0, s_width, s_height, 0, 0, 0);
+	if (show_ui && s_ui.menu)
+		q = draw_background(q);
 	for (y = 0; y < s_height; y += band) {
 		if (show_video)
 			q = draw_video(q, fb, to, y, band);

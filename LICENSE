@@ -24,6 +24,9 @@ client/vendor/libmpeg is a modified copy of libmpeg from ps2sdk, copyright
 Eugene Plotnikov, under the Academic Free License 2.0 (see the LICENSE file
 there).
 
+client/src/font.c is made from Fira Sans, copyright The Mozilla Foundation and
+Telefonica S.A., under the SIL Open Font License 1.1 (see client/vendor/fira/LICENSE).
+
 host-windows/vendor/ViGEmClient is from Nefarius Software Solutions, under the
 MIT License (see the LICENSE file there). The Windows program is linked with
 FFmpeg, under the GNU Lesser General Public License 2.1 or later (see

@@ -335,7 +335,7 @@ static void describe_input(struct ui_overlay *o)
 		snprintf(LINE(o), "PC: cannot create a controller");
 	} else {
 		o->color[o->n] = COL_TITLE;
-		snprintf(LINE(o), "PC got %lums: %s", UL(s_session.rtt_ms),
+		snprintf(LINE(o), "PC got it after %lu ms: %s", UL(s_session.rtt_ms),
 			 st->buttons[port] ? pad_names(names, sizeof(names), st->buttons[port]) : "-");
 		o->color[o->n] = COL_TITLE;
 		snprintf(LINE(o), "PC mode: %s", st->flags & PM_STATUS_MOUSE(port) ? "mouse"
@@ -397,42 +397,42 @@ static int update_overlay(u32 started, const char *test)
 	memset(&o, 0, sizeof(o));
 	if (test) {
 		snprintf(LINE(&o), "%s", test);
-		snprintf(LINE(&o), "decode %lu.%lu ms   Circle: cancel", UL(s_decode_us / 1000), UL(s_decode_us / 100 % 10));
+		snprintf(LINE(&o), "Decoding takes %lu.%lu ms", UL(s_decode_us / 1000), UL(s_decode_us / 100 % 10));
+		snprintf(LINE(&o), CIRCLE " Cancel");
+		o.color[1] = o.color[2] = COL_DIM;
 	} else if (s_adjust) {
 		const struct video_fit *f = &s_cfg.fit;
 		o.color[0] = o.color[1] = COL_TITLE;
 		snprintf(LINE(&o), "Size %d%% x %d%%   Position %d, %d", f->w, f->h, f->x, f->y);
 		snprintf(LINE(&o), "TV %s   %s", f->tv43 ? "4:3" : "16:9", f->fill ? "Fill the screen" : "Keep proportions");
-		snprintf(LINE(&o), "D-pad: size   R1 + D-pad: position");
-		snprintf(LINE(&o), "Square: TV shape  Triangle: fill");
-		snprintf(LINE(&o), "Cross: done");
+		snprintf(LINE(&o), "D-pad: size    R1 + D-pad: position");
+		snprintf(LINE(&o), SQUARE " TV shape    " TRIANGLE " Fill the screen    " CROSS " Done");
 	} else if (s_note && (s32)(s_note_end - now) > 0) {
 		o.color[0] = COL_TITLE;
 		if (s_note == NOTE_DOUBLED) {
-			snprintf(LINE(&o), "Steam or a program like it makes");
-			snprintf(LINE(&o), "arrow keys of the D-pad. The PC now");
-			snprintf(LINE(&o), "blocks them, so a press counts once.");
-			snprintf(LINE(&o), "Want arrow keys instead? Press");
-			snprintf(LINE(&o), "Select+L1+R1+Circle");
+			snprintf(LINE(&o), "Steam, or a program like it, turns the D-pad into");
+			snprintf(LINE(&o), "arrow keys. The PC now blocks them, so that");
+			snprintf(LINE(&o), "every press counts once.");
+			snprintf(LINE(&o), "Want arrow keys instead?  Select + L1 + R1 + " CIRCLE);
 			o.color[1] = o.color[2] = COL_TITLE;
 		} else {
 			snprintf(LINE(&o), "D-pad: %s", s_cfg.dpad_keys ? "arrow keys" : "controller");
-			snprintf(LINE(&o), "Select+L1+R1+Circle changes it");
+			snprintf(LINE(&o), "Select + L1 + R1 + " CIRCLE " changes it");
 		}
 	} else if (s_stats) {
-		snprintf(LINE(&o), "%lu fps  %lu.%lu Mbps  lost %lu", UL(fps), UL(kbps / 1000), UL(kbps / 100 % 10),
+		snprintf(LINE(&o), "%lu fps    %lu.%lu Mbps    %lu lost", UL(fps), UL(kbps / 1000), UL(kbps / 100 % 10),
 			 UL(s_session.rx.lost));
-		snprintf(LINE(&o), "decode %lu.%lu, to screen %lu ms", UL(s_decode_us / 1000 % 1000), UL(s_decode_us / 100 % 10),
+		snprintf(LINE(&o), "Decoding %lu.%lu ms    To screen %lu ms", UL(s_decode_us / 1000 % 1000), UL(s_decode_us / 100 % 10),
 			 UL(s_screen_us / 1000 % 1000));
 		if (s_input_ms)
-			snprintf(LINE(&o), "input to screen %lu ms", UL(s_input_ms));
+			snprintf(LINE(&o), "Input to screen %lu ms", UL(s_input_ms));
 		describe_input(&o);
 	} else if (now - started < HINT_MS) {
-		snprintf(LINE(&o), "Hold Select + L1 + R1 and press");
-		snprintf(LINE(&o), "Triangle: fit the picture to the TV");
-		snprintf(LINE(&o), "Square: statistics and input check");
-		snprintf(LINE(&o), "Circle: D-pad as arrow keys, or not");
-		snprintf(LINE(&o), "Start: leave");
+		snprintf(LINE(&o), "Hold Select + L1 + R1 and press:");
+		snprintf(LINE(&o), TRIANGLE " Fit the picture to the TV");
+		snprintf(LINE(&o), SQUARE " Statistics and input check");
+		snprintf(LINE(&o), CIRCLE " D-pad as arrow keys, or not");
+		snprintf(LINE(&o), "Start: leave the game");
 	}
 	if (memcmp(&o, &shown, sizeof(o)) || visible != o.n)
 		ui_overlay(&o);
@@ -722,19 +722,24 @@ static const char *error_text(int code)
 }
 
 struct pin_wait {
-	char text[UI_COLS + 1];
 	u32 pin;
 };
 
 static int show_pin(void *arg)
 {
-	struct pin_wait *w = arg;
+	const struct pin_wait *w = arg;
+	char pin[12];
+	int y, middle;
 
-	ui_begin("Pairing");
-	ui_text(0, 2, COL_TEXT, "Type this PIN on the PC, in the");
-	ui_text(0, 3, COL_TEXT, "PS2-EmotionStream window:");
-	ui_text(14, 6, COL_TITLE, "%03lu %03lu", (unsigned long)(w->pin / 1000), (unsigned long)(w->pin % 1000));
-	ui_end("O Cancel");
+	snprintf(pin, sizeof(pin), "%03lu %03lu", UL(w->pin / 1000), UL(w->pin % 1000));
+	ui_begin("Pair with this PC");
+	y = ui_top + 20;
+	middle = (ui_left + ui_right) / 2;
+	ui_panel(ui_left, y, ui_right - ui_left, 200);
+	ui_font_text(&font_big, middle - ui_width(&font_big, pin) / 2, y + 28, COL_TITLE, pin);
+	ui_text(middle - ui_width(&font_body, "Type this PIN on the PC,") / 2, y + 122, COL_TEXT, "Type this PIN on the PC,");
+	ui_text(middle - ui_width(&font_body, "in the window of PS2-EmotionStream.") / 2, y + 147, COL_TEXT, "in the window of PS2-EmotionStream.");
+	ui_end(CIRCLE " Cancel");
 	return pad_pressed() & PAD_CIRCLE;
 }
 
@@ -840,7 +845,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 			ui_message("Speed test", error_text(r));
 		return -1;
 	}
-	snprintf(text, sizeof(text), "Finding the best picture: %dx%d@%d", cfg.width, cfg.height, cfg.fps);
+	snprintf(text, sizeof(text), "Finding the best picture: %dx%d, %d fps", cfg.width, cfg.height, cfg.fps);
 	stream(&res, STEP_MS, text);
 	if (s_session.ended) {
 		session_stop(&s_session);
@@ -949,22 +954,34 @@ static int speed_test(u32 ip, struct pm_challenge *challenge)
 
 	pad_pressed();
 	do {
+		int x = ui_left + 20, y = ui_top + 10;
+
 		ui_begin("Best picture");
-		for (i = 0; i < s_nsteps; i++) {
+		ui_panel(ui_left, ui_top, ui_right - ui_left, s_nsteps * 27 + 20);
+		for (i = 0; i < s_nsteps; i++, y += 27) {
 			const struct step *t = &s_steps[i];
-			ui_text(0, i, t->ok ? COL_TEXT : COL_DIM, "%dx%d @%d %2dMbps %2lu.%lums %s", s_sizes[t->size].w, s_sizes[t->size].h,
-				t->fps, t->kbps / 1000, UL(t->us / 1000), UL(t->us / 100 % 10),
-				t->ok ? "good" : t->lost > 2 || !t->frames ? "network" : "slow");
+			enum color color = t->ok ? COL_TEXT : COL_DIM;
+
+			ui_text(x, y, color, "%dx%d", s_sizes[t->size].w, s_sizes[t->size].h);
+			ui_text(x + 110, y, color, "%d fps", t->fps);
+			ui_text(x + 205, y, color, "%d Mbps", t->kbps / 1000);
+			ui_text(x + 320, y, color, "%lu.%lu ms", UL(t->us / 1000), UL(t->us / 100 % 10));
+			ui_text(x + 430, y, t->ok ? COL_GOOD : COL_BAD, t->ok ? "Good" : t->lost > 2 || !t->frames ? "Network too slow" : "Too slow");
 		}
-		for (i = 0; i < 2; i++) {
+		y += 28;
+		ui_panel(ui_left, y - 8, ui_right - ui_left, 102);
+		for (i = 0; i < 2; i++, y += 27) {
 			int best = i ? slow : fast, size = automatic_size(i);
-			ui_text(0, 8 + i, i == s_cfg.slow ? COL_TITLE : COL_TEXT, "%d fps: %dx%d%s", frame_rate(i),
-				s_sizes[size].w, s_sizes[size].h,
-				best < 0 ? " (not smooth)" : i == s_cfg.slow ? "  <- in use" : "");
+
+			ui_text(x, y + 2, i == s_cfg.slow ? COL_TEXT : COL_DIM, "%d fps", frame_rate(i));
+			ui_text(x + 110, y + 2, i == s_cfg.slow ? COL_TEXT : COL_DIM, "%dx%d", s_sizes[size].w, s_sizes[size].h);
+			if (best < 0)
+				ui_text(x + 205, y + 2, COL_BAD, "Not smooth");
+			else if (i == s_cfg.slow)
+				ui_text(x + 205, y + 2, COL_GOOD, "In use");
 		}
-		ui_text(0, 11, COL_DIM, "Settings > Frame rate switches");
-		ui_text(0, 12, COL_DIM, "between the two.");
-		ui_end("X OK");
+		ui_text(x, y + 4, COL_DIM, "Settings > Frame rate switches between the two.");
+		ui_end(CROSS " OK");
 		WaitSema(video_vsync_sema);
 	} while (!(pad_pressed() & (PAD_CROSS | PAD_CIRCLE)));
 	save();
@@ -1001,8 +1018,10 @@ static void connect_to(u32 ip)
 		memset(items, 0, sizeof(items));
 		for (i = 0; i < challenge.napps; i++)
 			snprintf(items[i].label, sizeof(items[i].label), "%.*s", PM_NAME_LEN - 1, challenge.apps[i]);
-		strcpy(items[i].label, "Find the best picture (30 s)");
-		r = ui_menu("Choose what to stream", items, challenge.napps + 1, &sel, "X Start  O Back", 0);
+		strcpy(items[i].label, "Find the best picture");
+		strcpy(items[i].value, "30 seconds");
+		items[i].gap = 1;
+		r = ui_menu("Choose what to play", items, challenge.napps + 1, &sel, CROSS " Start    " CIRCLE " Back", 0);
 		if (r == UI_BACK)
 			return;
 		if (r < 0)
@@ -1040,37 +1059,36 @@ static void test_controllers(void)
 {
 	struct pm_pad p[2];
 	char names[100];
-	int i, held = 0;
+	int i, held = 0, x, y, width;
 
 	while (held < 40) {
 		pad_read(p);
 		held = p[0].buttons & PAD_CIRCLE || p[1].buttons & PAD_CIRCLE ? held + 1 : 0;
 		ui_begin("Test controllers");
+		width = (ui_right - ui_left - 16) / 2;
 		for (i = 0; i < 2; i++) {
-			int row = i * 7;
+			x = ui_left + i * (width + 16);
+			y = ui_top;
+			ui_panel(x, y, width, 268);
+			x += 20;
+			ui_text(x, y + 12, COL_TITLE, "Controller %d", i + 1);
 			if (!(p[i].flags & PM_PAD_CONNECTED)) {
-				ui_text(0, row, COL_DIM, "Port %d: nothing connected", i + 1);
+				ui_text(x, y + 38, COL_DIM, "Nothing connected");
 				continue;
 			}
-			ui_text(0, row, COL_TITLE, "Port %d: %s", i + 1, p[i].flags & PM_PAD_ANALOG ? "analog controller" : "digital controller");
-			ui_text(0, row + 1, COL_TEXT, "%s", pad_names(names, sizeof(names), p[i].buttons));
+			ui_text(x, y + 38, COL_DIM, p[i].flags & PM_PAD_ANALOG ? "Analog" : "Digital");
 			if (p[i].flags & PM_PAD_ANALOG) {
-				ui_text(0, row + 2, COL_DIM, "Left  x");
-				ui_bar(8, row + 2, 12, p[i].lx, 255);
-				ui_text(21, row + 2, COL_DIM, "y");
-				ui_bar(23, row + 2, 12, p[i].ly, 255);
-				ui_text(0, row + 3, COL_DIM, "Right x");
-				ui_bar(8, row + 3, 12, p[i].rx, 255);
-				ui_text(21, row + 3, COL_DIM, "y");
-				ui_bar(23, row + 3, 12, p[i].ry, 255);
-				ui_text(0, row + 4, COL_DIM, "L2");
-				ui_bar(8, row + 4, 12, p[i].l2, 255);
-				ui_text(21, row + 4, COL_DIM, "R2");
-				ui_bar(24, row + 4, 11, p[i].r2, 255);
+				ui_stick(x + 42, y + 114, 42, p[i].lx, p[i].ly);
+				ui_stick(x + 144, y + 114, 42, p[i].rx, p[i].ry);
+				ui_text(x, y + 164, COL_DIM, "L2");
+				ui_bar(x + 30, y + 172, width - 70, 10, p[i].l2, 255);
+				ui_text(x, y + 188, COL_DIM, "R2");
+				ui_bar(x + 30, y + 196, width - 70, 10, p[i].r2, 255);
 			}
+			ui_wrapped(x, y + 214, width - 36, COL_TEXT, pad_names(names, sizeof(names), p[i].buttons));
 			pad_rumble(i, !!(p[i].buttons & PAD_L2), p[i].buttons & PAD_R2 ? (p[i].r2 ? p[i].r2 : 255) : 0);
 		}
-		ui_end("L2/R2 Rumble   Hold O to go back");
+		ui_end("L2 / R2: rumble    Hold " CIRCLE " Back");
 		WaitSema(video_vsync_sema);
 	}
 	pad_rumble(0, 0, 0);
@@ -1144,7 +1162,9 @@ static void settings(void)
 		strcpy(it[10].label, "Netmask");
 		ip_text(it[10].value, sizeof(it[10].value), s_cfg.netmask);
 
-		r = ui_menu("Settings", it, s_cfg.dhcp ? 9 : 11, &sel, "Left/Right Change  O Save", 0);
+		for (i = 0; i < 9; i++)
+			it[i].adjust = 1;
+		r = ui_menu("Settings", it, s_cfg.dhcp ? 9 : 11, &sel, "Left / Right: change    " CIRCLE " Save", 0);
 		if (r == UI_BACK)
 			break;
 		step = r == UI_LEFT ? -1 : 1;
@@ -1198,10 +1218,13 @@ static int wait_for_network(void)
 	while (!net_address()) {
 		int i;
 
-		for (i = 0; i < 6; i++)
+		const char *text = net_link_up() ? "Waiting for a network address" : "Waiting for the network cable";
+
+		for (i = 0; i < 12; i++) {
+			if (ui_busy((void *)text))
+				return 0;
 			WaitSema(video_vsync_sema);
-		if (ui_busy(net_link_up() ? "Waiting for a network address" : "Waiting for the network cable"))
-			return 0;
+		}
 	}
 	return 1;
 }
@@ -1214,12 +1237,11 @@ static void main_menu(int have_net)
 
 	for (;;) {
 		int n = 0, i, r, first_action;
-		char title[40], hint[40], ip[16];
+		char ip[16];
 
 		if (have_net && !searched) {
 			if (wait_for_network()) {
-				ui_busy("Looking for PCs");
-				nhosts = session_discover(s_sock, hosts, 8, 1000);
+				nhosts = session_discover(s_sock, hosts, 8, 1000, ui_busy, "Looking for PCs");
 			}
 			searched = 1;
 			sel = 0;
@@ -1238,9 +1260,11 @@ static void main_menu(int have_net)
 		}
 		first_action = n;
 		if (have_net) {
-			strcpy(it[n++].label, "Search again");
+			it[n].gap = n > 0;
+			strcpy(it[n++].label, nhosts ? "Search again" : "No PC found. Search again");
 			strcpy(it[n++].label, "Enter an address");
 		}
+		it[n].gap = n > 0;
 		strcpy(it[n++].label, "Test controllers");
 		strcpy(it[n++].label, "Settings");
 		strcpy(it[n++].label, "Credits");
@@ -1248,12 +1272,11 @@ static void main_menu(int have_net)
 
 		if (have_net) {
 			ip_text(ip, sizeof(ip), net_address());
-			snprintf(title, sizeof(title), "PS2-EmotionStream  %s", ip);
+			ui_status(ip, COL_GOOD);
 		} else {
-			snprintf(title, sizeof(title), "PS2-EmotionStream  (no network)");
+			ui_status("No network", COL_BAD);
 		}
-		snprintf(hint, sizeof(hint), "%-*s%s", (int)(UI_COLS - sizeof("v" PM_APP_VERSION) + 1), "X Select", "v" PM_APP_VERSION);
-		r = ui_menu(title, it, n, &sel, hint, 0);
+		r = ui_menu(NULL, it, n, &sel, CROSS " Select", 0);
 		stir(&sel, sizeof(sel));
 		if (r < 0)
 			continue;
@@ -1279,7 +1302,7 @@ static void main_menu(int have_net)
 			ui_message("Credits", "PS2-EmotionStream " PM_APP_VERSION "\n"
 				   "Developed by @GabrielNeugebauer\n"
 				   "\n"
-				   "Uses libmpeg by Eugene Plotnikov and ps2sdk by the ps2dev community.");
+				   "Uses libmpeg by Eugene Plotnikov, ps2sdk by the ps2dev community, and the font Fira Sans.");
 		} else {
 			return;
 		}
