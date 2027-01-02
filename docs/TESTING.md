@@ -27,8 +27,9 @@ A PlayStation 2 on a flat TV, in 480i over composite video, has been used with t
 following, up to version 1.4.0 and its new menus:
 
 - Windows 11: pairing, games at up to 960x544 and 60 pictures a second, the
-  speed test that chooses the resolution, mouse mode, and the controller in
-  games, also with Steam running.
+  speed test that chooses the resolution, starting games from the list on the
+  PS2, fitting the picture to the TV, mouse mode, and the controller in games,
+  also with Steam running.
 - Linux (Pop!_OS 26.04): streaming.
 
 ## Windows host
@@ -43,9 +44,8 @@ input; `--source test` replaces the screen with a test picture.
 ## Not tested yet
 
 - Windows 10.
-- On Windows: rumble, the GDI fallback, starting games from the
-  PS2, and changes of resolution during a stream.
-- The picture adjustment on a real console.
+- On Windows: rumble, the GDI fallback, and changes of resolution during a
+  stream.
 - 1080i output on a real console. It ran in the emulator, which says nothing
   about speed and only shows the upper half of a 1080i picture drawn this way.
 - Sound latency.
