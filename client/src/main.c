@@ -740,9 +740,11 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	t->us = average_us(res.decode, res.shown);
 	t->lost = res.lost;
 	t->frames = res.frames;
-	/* Some time to spare, and nothing skipped or lost. Starting takes a moment. */
+	/* Nearly every picture has to be shown in time; that is what counts. Besides, a
+	   little time to spare, and nothing lost. Starting takes a moment. On a console,
+	   14.6 of 16.7 ms were enough for 202 of 203, and 15.4 only for 153 of 204. */
 	wanted = cfg.fps * (res.ms - 700) / 1000;
-	t->ok = res.shown > wanted * 9 / 10 && t->us * cfg.fps < 850000 && t->lost < 3;
+	t->ok = res.shown > wanted * 9 / 10 && res.shown * 100 >= res.frames * 97 && t->us * cfg.fps < 900000 && t->lost < 3;
 
 	snprintf(text, sizeof(text), "%dx%d@%d %dk: %lu.%lu ms, max %lu, %lu/%lu, lost %lu: %s",
 		 cfg.width, cfg.height, cfg.fps, cfg.kbps, UL(t->us / 1000), UL(t->us / 100 % 10),
