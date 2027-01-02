@@ -6,7 +6,7 @@
 
 #define PM_APP_MAJOR 1
 #define PM_APP_MINOR 3
-#define PM_APP_PATCH 8
+#define PM_APP_PATCH 9
 
 #define PM_TEXT_(x) #x
 #define PM_TEXT(x) PM_TEXT_(x)
