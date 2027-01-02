@@ -45,10 +45,11 @@ XBOX_BUTTONS = {
     L1: 0x136, R1: 0x137, SELECT: 0x13A, START: 0x13B, L3: 0x13D, R3: 0x13E,
 }  # fmt: skip
 BTN_MODE = 0x13C
+ARROW_KEYS = {UP: 103, LEFT: 105, RIGHT: 106, DOWN: 108}
 
 NAMES = ("Select L3 R3 Start Up Right Down Left L2 R2 L1 R1 Triangle Circle Cross Square").split()
 
-CONNECTED, ANALOG = 1, 2
+CONNECTED, ANALOG, ARROWS = 1, 2, 4
 DEADZONE = 14  # worn DualShock 2 sticks rarely rest at exactly 128
 
 
@@ -78,11 +79,15 @@ class Device:
 
     def set(self, kind, code, value):
         """Queue a change; repeated values are dropped."""
-        if self.state.get((kind, code), 0) != value:
-            self.state[kind, code] = value
+        changed = self.state_only(kind, code, value)
+        if changed:
             os.write(self.fd, EVENT.pack(0, 0, kind, code, value))
-            return True
-        return False
+        return changed
+
+    def state_only(self, kind, code, value):
+        changed = self.state.get((kind, code), 0) != value
+        self.state[kind, code] = value
+        return changed
 
     def move(self, code, value):
         if value:
@@ -204,6 +209,15 @@ class Mouse(Device):
             self.sync()
 
 
+class Keys(Device):
+    def __init__(self):
+        super().__init__("PS2-EmotionStream keys", 0x1209, 0x5033, keys=ARROW_KEYS.values())
+
+    def update(self, buttons):
+        if any([self.set(EV_KEY, code, int(bool(buttons & bit))) for bit, code in ARROW_KEYS.items()]):
+            self.sync()
+
+
 def axis(value):
     offset = value - 128
     if abs(offset) <= DEADZONE:
@@ -225,6 +239,8 @@ class Controllers:
         self.present = [False, False]
         self.pads = [None, None]
         self.mouse = None
+        self.keys = None
+        self.arrows = [0, 0]  # D-pads that work as arrow keys
         self.mouse_mode = [False, False]
         self.start_since = [None, None]
         self.broken = False
@@ -258,7 +274,18 @@ class Controllers:
             flags |= STATUS_MOUSE[port] if self.mouse_mode[port] else 0
         return flags
 
+    def _arrow_keys(self, port, buttons):
+        self.arrows[port] = buttons
+        if self.keys is None and buttons:
+            self.keys = Keys()
+        if self.keys:
+            self.keys.update(self.arrows[0] | self.arrows[1])
+
     def _update(self, port, flags, l2, r2, buttons, lx, ly, rx, ry):
+        arrows = UP | DOWN | LEFT | RIGHT
+        self._arrow_keys(port, buttons & arrows if flags & ARROWS else 0)
+        if flags & ARROWS:
+            buttons &= ~arrows
         if not flags & CONNECTED:
             if self.pads[port]:
                 self.pads[port].update(0, (0, 0, 0, 0), (0, 0))
@@ -291,7 +318,7 @@ class Controllers:
         return bytes(b for pad in self.pads for b in (pad.rumble() if pad else (0, 0)))
 
     def close(self):
-        for device in (*self.pads, self.mouse):
+        for device in (*self.pads, self.mouse, self.keys):
             if device:
                 device.close()
-        self.pads, self.mouse = [None, None], None
+        self.pads, self.mouse, self.keys = [None, None], None, None

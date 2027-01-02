@@ -53,7 +53,7 @@ static const struct {
 #define G(name, field, min, max) {name, __builtin_offsetof(struct config, field), min, max}
 #define F(field, min, max) G(#field, field, min, max)
 	F(screen, 0, 2), F(size, 0, 6), F(slow, 0, 1), G("rate", kbps, 0, 20000),
-	F(best_fast, 0, 6), F(best_slow, 0, 6), F(audio, 0, 1), F(dhcp, 0, 1),
+	F(best_fast, 0, 6), F(best_slow, 0, 6), F(audio, 0, 1), F(dpad_keys, 0, 1), F(dhcp, 0, 1),
 	G("tv43", fit.tv43, 0, 1), G("fill", fit.fill, 0, 1),
 	G("size_x", fit.w, FIT_MIN, 100), G("size_y", fit.h, FIT_MIN, 100),
 	G("shift_x", fit.x, -FIT_SHIFT, FIT_SHIFT), G("shift_y", fit.y, -FIT_SHIFT, FIT_SHIFT),

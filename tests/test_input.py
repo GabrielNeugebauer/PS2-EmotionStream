@@ -55,6 +55,26 @@ assert got and not any(got.values()), got
 pads.update(0, g.CONNECTED, 0, 0, g.R2, 0, 0, 0, 0)  # digital pad: full trigger, sticks ignored
 got = events(fd)
 assert got == {(3, g.ABS_RZ): 255}, got
+# The D-pad as arrow keys. Only recorded: real ones would go to whatever has the focus.
+keyboard = g.Keys()
+for _ in range(40):
+    if any(open(path).read().strip() == "PS2-EmotionStream keys" for path in nodes() - before):
+        break
+    time.sleep(0.05)
+else:
+    sys.exit("FAIL: the virtual keyboard did not appear")
+written = []
+keyboard.set = lambda kind, code, value: g.Device.state_only(keyboard, kind, code, value) and not written.append((code, value))
+keyboard.sync = lambda: None
+pads.keys = keyboard
+pads.update(0, g.CONNECTED | g.ARROWS, 0, 0, g.DOWN | g.CROSS, 0, 0, 0, 0)
+got = events(fd)
+assert written == [(108, 1)] and got == {(3, g.ABS_RZ): 0, (1, 0x130): 1}, (written, got)
+pads.update(0, g.CONNECTED, 0, 0, g.DOWN, 0, 0, 0, 0)  # back to the controller: the key is let go
+got = events(fd)
+assert written == [(108, 1), (108, 0)] and got == {(3, g.ABS_HAT0Y): 1, (1, 0x130): 0}, (written, got)
+pads.update(0, g.CONNECTED, 0, 0, g.R2, 0, 0, 0, 0)
+events(fd)
 pads.update(0, 0, 0, 0, 0, 0, 0, 0, 0)  # unplugged: everything is let go
 got = events(fd)
 assert got == {(3, g.ABS_RZ): 0}, got

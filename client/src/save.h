@@ -17,6 +17,7 @@ struct config {
 	int best_fast, best_slow; /* sizes the speed test found, numbered like `size`; 0 if it has not run */
 	int audio;
 	struct video_fit fit;
+	int dpad_keys; /* the D-pad works as arrow keys */
 	int dhcp;
 	u32 ip, netmask;
 };

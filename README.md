@@ -65,11 +65,19 @@ settings are kept on the memory card.
 | Select + L1 + R1 + Start | Leave the stream |
 | Select + L1 + R1 + Triangle | Adjust the picture to the TV |
 | Select + L1 + R1 + Square | Show statistics and check the controllers |
+| Select + L1 + R1 + Circle | Switch the D-pad between controller and arrow keys |
 | Hold Start for a second | Switch the controller between gamepad and mouse |
 
 In mouse mode the left stick moves, the right stick scrolls, and Cross, Circle
 and Square are left, right and middle click. Games see an Xbox 360 controller,
 with analog triggers and rumble. Both controller ports work.
+
+**If the D-pad counts twice:** Steam and similar programs turn controllers into
+arrow keys, and games may take both. The Windows host notices that, blocks those
+arrow keys while streaming, and the TV shows a message. If you would rather have
+arrow keys, press Select + L1 + R1 + Circle or choose them under "D-pad" in
+Settings. Then the D-pad is not part of the controller any more. The Linux host
+cannot block the keys of other programs, but has the same choice.
 
 ## Picture
 

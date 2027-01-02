@@ -76,6 +76,7 @@ struct pm_start {
 
 #define PM_PAD_CONNECTED 1
 #define PM_PAD_ANALOG 2
+#define PM_PAD_ARROWS 4 /* the D-pad is to work as arrow keys, and not as part of the controller */
 
 struct pm_pad {
 	uint8_t flags;
@@ -192,6 +193,8 @@ struct pm_end {
 #define PM_STATUS_MOUSE(port) (4 << (port)) /* this controller moves the mouse */
 #define PM_STATUS_BROKEN 16                 /* cannot create virtual controllers */
 #define PM_STATUS_NO_DRIVER 32              /* ...because ViGEmBus is not installed */
+
+#define PM_STATUS_DOUBLED 64                /* another program made arrow keys of the D-pad; blocked */
 
 struct pm_status {
 	struct pm_header h;

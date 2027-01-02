@@ -8,11 +8,15 @@
 #include <xinput.h>
 
 #include "ViGEmClient.h"
+#include "arrows.h"
 
 enum { SELECT, L3, R3, START, UP, RIGHT, DOWN, LEFT, L2, R2, L1, R1, TRIANGLE, CIRCLE, CROSS, SQUARE }; /* libpad's order */
 #define BIT(b) (1u << (b))
 #define DEADZONE 14 /* worn DualShock 2 sticks rarely rest at exactly 128 */
 #define MOUSE_HOLD 1.0 /* seconds to hold Start */
+#define REPEAT_FIRST 0.4 /* of arrow keys, like a keyboard */
+#define REPEAT_NEXT 0.035
+#define OWN_KEY 0x50533245 /* marks the keys that this program presses */
 
 static const struct {
 	int ps2;
@@ -38,6 +42,10 @@ static struct {
 } s_port[2];
 static unsigned s_mouse_buttons;
 static volatile LONG s_dpad; /* what Windows was told last: XUSB_GAMEPAD_DPAD_* of both */
+static volatile LONG s_pointing; /* the same with the left sticks */
+static volatile LONG s_blocked; /* arrow keys of other programs */
+static unsigned s_arrows[2], s_arrows_down; /* D-pads that work as arrow keys */
+static double s_arrows_repeat;
 static HANDLE s_watch, s_watch_stop;
 static float s_rest[3];
 
@@ -103,24 +111,59 @@ static void connect_bus(void)
 
 /* Other programs, such as Steam, can turn controllers into arrow keys or into another
    controller. A game that takes both sees every press of the D-pad twice, and that
-   looks like a fault of this program. So tell when it happens. Only the four arrow
-   keys are looked at, and only right after a press of the D-pad. */
+   looks like a fault of this program. So look for that, only at the four arrow keys and
+   only while the D-pad is in use, and block such keys from then on. */
+static struct arrows s_filter; /* only for watch_thread() and block_keys(), which is called from there */
+
+static LRESULT CALLBACK block_keys(int code, WPARAM wp, LPARAM lp)
+{
+	const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)lp;
+	int key = k->vkCode == VK_UP ? 0 : k->vkCode == VK_DOWN ? 1 : k->vkCode == VK_LEFT ? 2 : k->vkCode == VK_RIGHT ? 3 : -1;
+
+	if (code == HC_ACTION && key >= 0 && k->dwExtraInfo != OWN_KEY) {
+		int block;
+
+		arrows_pointing(&s_filter, (unsigned)s_pointing, now());
+		block = arrows_block(&s_filter, key, !(k->flags & LLKHF_UP), !!(k->flags & LLKHF_INJECTED), now());
+		if (block == 2 && InterlockedIncrement(&s_blocked) == 1)
+			log_line("Another program on this PC, probably Steam, also turns the D-pad into arrow keys. They are blocked "
+				 "while streaming. For arrow keys instead of the controller's D-pad, press Select+L1+R1+Circle.");
+		if (block)
+			return 1;
+	}
+	return CallNextHookEx(NULL, code, wp, lp);
+}
+
 static DWORD WINAPI watch_thread(void *arg)
 {
 	static const int keys[4] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT}; /* in the order of the bits */
 	DWORD (WINAPI *get_state)(DWORD, XINPUT_STATE *) = NULL;
 	HMODULE dll = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	HHOOK hook = NULL;
 	unsigned held = 0, pressed = 0, before = 0, slots = 0;
 	int i, presses = 0, as_keys = 0, as_pads = 0, key_seen = 0, pad_seen = 0;
+	int want_hook = config_int(L"dpad_doubled", 0); /* so that not even the first press arrives twice */
 	double until = 0;
 
 	(void)arg;
+	memset(&s_filter, 0, sizeof(s_filter));
 	if (dll)
 		get_state = (DWORD (WINAPI *)(DWORD, XINPUT_STATE *))(void *)GetProcAddress(dll, "XInputGetState");
-	while (WaitForSingleObject(s_watch_stop, 4) == WAIT_TIMEOUT) {
+	/* Windows calls block_keys() while this thread waits for messages. */
+	while (MsgWaitForMultipleObjects(1, &s_watch_stop, FALSE, 4, QS_ALLINPUT) != WAIT_OBJECT_0) {
 		unsigned dpad = (unsigned)s_dpad, down = 0;
 		int pads = 0;
+		MSG msg;
 
+		while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+			;
+		arrows_pointing(&s_filter, (unsigned)s_pointing, now());
+		if (want_hook && !hook) {
+			want_hook = 0;
+			hook = SetWindowsHookExW(WH_KEYBOARD_LL, block_keys, GetModuleHandleW(NULL), 0);
+			if (!hook)
+				log_line("Cannot block the arrow keys of other programs (error %lu)", GetLastError());
+		}
 		if (!(dpad & ~held) && now() > until) {
 			held = dpad;
 			for (before = i = 0; i < 4; i++) /* not because of the D-pad */
@@ -149,9 +192,9 @@ static DWORD WINAPI watch_thread(void *arg)
 		}
 		if (down & pressed & ~before && !key_seen) {
 			key_seen = 1;
-			if (++as_keys == 2)
-				log_line("The D-pad also arrives as arrow keys: another program on this PC does that, and games may "
-					 "see each press twice. If Steam is running, close it or look at its controller settings.");
+			as_keys++;
+			want_hook = 1;
+			config_set_int(L"dpad_doubled", 1);
 		}
 		if (pads > 1 && !pad_seen) {
 			pad_seen = 1;
@@ -160,12 +203,44 @@ static DWORD WINAPI watch_thread(void *arg)
 					 "games may see each press twice.");
 		}
 	}
+	if (hook)
+		UnhookWindowsHookEx(hook);
 	if (presses)
-		log_line("D-pad: %d presses passed on to Windows, %d also seen as arrow keys, %d also on a second controller",
-			 presses, as_keys, as_pads);
+		log_line("D-pad: %d presses passed on to Windows; arrow keys of another program: %ld blocked, %d not; %d also on a second "
+			 "controller", presses, (long)s_blocked, as_keys, as_pads);
 	if (dll)
 		FreeLibrary(dll);
 	return 0;
+}
+
+static void arrow_key(int i, int down)
+{
+	static const WORD scan[4] = {0x48, 0x50, 0x4b, 0x4d}; /* what games with their own keyboard handling look at */
+	INPUT in = {.type = INPUT_KEYBOARD};
+
+	in.ki.wScan = scan[i];
+	in.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | (down ? 0 : KEYEVENTF_KEYUP);
+	in.ki.dwExtraInfo = OWN_KEY;
+	SendInput(1, &in, sizeof(in));
+}
+
+/* Called about 60 times a second. */
+static void arrow_keys(void)
+{
+	unsigned want = s_arrows[0] | s_arrows[1];
+	int i, repeat = want && want == s_arrows_down && now() > s_arrows_repeat;
+
+	for (i = 0; i < 4; i++) {
+		if ((want ^ s_arrows_down) >> i & 1)
+			arrow_key(i, want >> i & 1);
+		else if (repeat && want >> i & 1)
+			arrow_key(i, 1);
+	}
+	if (repeat)
+		s_arrows_repeat = now() + REPEAT_NEXT;
+	else if (want != s_arrows_down)
+		s_arrows_repeat = now() + REPEAT_FIRST;
+	s_arrows_down = want;
 }
 
 void input_open(void)
@@ -176,7 +251,8 @@ void input_open(void)
 	s_failed = 0;
 	input_tag = 0;
 	connect_bus();
-	s_dpad = 0;
+	s_dpad = s_pointing = s_blocked = 0;
+	s_arrows[0] = s_arrows[1] = s_arrows_down = 0;
 	s_watch_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
 	s_watch = s_watch_stop ? CreateThread(NULL, 0, watch_thread, NULL, 0, NULL) : NULL;
 }
@@ -256,6 +332,14 @@ static void mouse(unsigned buttons, const float stick[4])
 		mouse_event_(MOUSEEVENTF_WHEEL, 0, 0, whole[2]);
 }
 
+static LONG pointing(const XUSB_REPORT *r)
+{
+	const int limit = 10000;
+
+	return (r->wButtons & 15) | (r->sThumbLY > limit ? 1 : 0) | (r->sThumbLY < -limit ? 2 : 0) | (r->sThumbLX < -limit ? 4 : 0) |
+	       (r->sThumbLX > limit ? 8 : 0);
+}
+
 void input_update(int port, const struct pm_pad *pad)
 {
 	int i, present = pad->flags & PM_PAD_CONNECTED, analog = pad->flags & PM_PAD_ANALOG;
@@ -301,6 +385,13 @@ void input_update(int port, const struct pm_pad *pad)
 		r.bLeftTrigger = buttons & BIT(L2) ? (pad->l2 ? pad->l2 : 255) : 0;
 		r.bRightTrigger = buttons & BIT(R2) ? (pad->r2 ? pad->r2 : 255) : 0;
 	}
+	s_arrows[port] = 0;
+	if (pad->flags & PM_PAD_ARROWS) {
+		s_arrows[port] = (buttons & BIT(UP) ? 1 : 0) | (buttons & BIT(DOWN) ? 2 : 0) | (buttons & BIT(LEFT) ? 4 : 0) |
+				 (buttons & BIT(RIGHT) ? 8 : 0);
+		r.wButtons &= ~15; /* XUSB_GAMEPAD_DPAD_*, in the same order */
+	}
+	arrow_keys();
 	if (!s_connected || s_failed)
 		return;
 	if (present && !s_port[port].target)
@@ -308,6 +399,7 @@ void input_update(int port, const struct pm_pad *pad)
 	if (s_port[port].target && memcmp(&r, &s_port[port].sent, sizeof(r))) {
 		s_port[port].sent = r;
 		InterlockedExchange(&s_dpad, (s_port[0].sent.wButtons | s_port[1].sent.wButtons) & 15);
+		InterlockedExchange(&s_pointing, pointing(&s_port[0].sent) | pointing(&s_port[1].sent));
 		vigem_target_x360_update(s_bus, s_port[port].target, r);
 	}
 }
@@ -326,6 +418,7 @@ int input_flags(void)
 {
 	int i, flags = !s_connected ? PM_STATUS_BROKEN | PM_STATUS_NO_DRIVER : s_failed ? PM_STATUS_BROKEN : 0;
 
+	flags |= s_blocked ? PM_STATUS_DOUBLED : 0;
 	for (i = 0; i < 2; i++) {
 		flags |= s_port[i].target ? PM_STATUS_PAD(i) : 0;
 		flags |= s_port[i].mouse ? PM_STATUS_MOUSE(i) : 0;
@@ -345,6 +438,8 @@ void input_close(void)
 	if (s_watch_stop)
 		CloseHandle(s_watch_stop);
 	s_watch = s_watch_stop = NULL;
+	s_arrows[0] = s_arrows[1] = 0;
+	arrow_keys();
 	mouse_buttons(0);
 	for (i = 0; i < 2; i++)
 		if (s_port[i].target) {

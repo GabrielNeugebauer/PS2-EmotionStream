@@ -47,7 +47,8 @@ UDP checksums.
 
 **Input**, client to host, at every vertical blank (50 or 60 Hz). The complete
 state of both controllers, so a lost message corrects itself. It doubles as the
-keep-alive: the host ends the session after 5 seconds without one.
+keep-alive: the host ends the session after 5 seconds without one. A flag of each
+controller tells whether its D-pad is to work as arrow keys instead.
 
 Each video packet has the sequence number of the last `INPUT` that the host had
 received when it took the picture (modulo 128, plus 128; 0 if unknown). The
@@ -57,7 +58,8 @@ client uses it to measure how long it takes until input becomes visible.
 frame, or asks for a keyframe if a frame has been incomplete for 60 ms.
 
 **Status**, host to client, in answer to every sixth `INPUT`. Repeats its
-sequence number and buttons, and tells whether the virtual controllers work.
+sequence number and buttons, and tells whether the virtual controllers work and
+whether another program on the PC made arrow keys of the D-pad.
 The client uses it for its input check and to measure the round trip.
 
 **Report**, client to host. A line of text for the host's log, sent three times

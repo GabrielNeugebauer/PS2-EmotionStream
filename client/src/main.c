@@ -98,7 +98,7 @@ void plat_random(uint8_t *out, int len)
 #define HINT_MS 6000
 
 static volatile int s_running; /* cleared to make the threads finish */
-static volatile int s_quit, s_stats, s_adjust, s_fit_changed;
+static volatile int s_quit, s_stats, s_adjust, s_cfg_changed;
 static volatile u32 s_decode_us;
 static u32 s_input_cycles; /* what input_thread() has cost during this stream */
 static struct pm_pad s_pads[2]; /* as last read, for the overlay */
@@ -164,6 +164,17 @@ static int adjust(struct video_fit *f, u32 pressed, u16 held)
 
 static struct steady s_steady[2];
 
+/* Something to tell over the video for a while. */
+static volatile enum { NOTE_NONE, NOTE_DPAD, NOTE_DOUBLED } s_note;
+static volatile u32 s_note_end;
+static int s_warned; /* once is enough until the console is turned off */
+
+static void note(int what, u32 ms)
+{
+	s_note_end = plat_ms() + ms;
+	s_note = what;
+}
+
 /* Nothing pressed, but still plugged in. */
 static void release(struct pm_pad pad[2])
 {
@@ -220,7 +231,7 @@ static void input_thread(void *arg)
 
 		if (s_adjust) {
 			if (!ignore) {
-				s_fit_changed = 1;
+				s_cfg_changed = 1;
 				s_adjust = adjust(&s_cfg.fit, edges, now);
 			}
 			if (ignore && !now)
@@ -237,12 +248,24 @@ static void input_thread(void *arg)
 				s_stats ^= 1;
 			if (fresh && now & PAD_TRIANGLE)
 				s_adjust = 1;
+			if (fresh && now & PAD_CIRCLE) {
+				s_cfg.dpad_keys ^= 1;
+				s_cfg_changed = 1;
+				note(NOTE_DPAD, 4000);
+			}
 			ignore = 1;
 		}
 		if (ignore) {
 			if (!now)
 				ignore = 0;
 			release(pad); /* do not leave anything held on the host */
+		}
+		for (i = 0; i < 2; i++)
+			if (s_cfg.dpad_keys && pad[i].flags & PM_PAD_CONNECTED)
+				pad[i].flags |= PM_PAD_ARROWS;
+		if (s_session.status.flags & PM_STATUS_DOUBLED && !s_warned) {
+			s_warned = 1;
+			note(NOTE_DOUBLED, 12000);
 		}
 		if (memcmp(pad, sent, sizeof(pad)) || plat_ms() - sent_ms >= INPUT_MS) {
 			session_input(&s_session, pad, s_decode_us);
@@ -379,6 +402,19 @@ static int update_overlay(u32 started, const char *test)
 		snprintf(LINE(&o), "D-pad: size   R1 + D-pad: position");
 		snprintf(LINE(&o), "Square: TV shape  Triangle: fill");
 		snprintf(LINE(&o), "Cross: done");
+	} else if (s_note && (s32)(s_note_end - now) > 0) {
+		o.color[0] = COL_TITLE;
+		if (s_note == NOTE_DOUBLED) {
+			snprintf(LINE(&o), "Steam or a program like it makes");
+			snprintf(LINE(&o), "arrow keys of the D-pad. The PC now");
+			snprintf(LINE(&o), "blocks them, so a press counts once.");
+			snprintf(LINE(&o), "Want arrow keys instead? Press");
+			snprintf(LINE(&o), "Select+L1+R1+Circle");
+			o.color[1] = o.color[2] = COL_TITLE;
+		} else {
+			snprintf(LINE(&o), "D-pad: %s", s_cfg.dpad_keys ? "arrow keys" : "controller");
+			snprintf(LINE(&o), "Select+L1+R1+Circle changes it");
+		}
 	} else if (s_stats) {
 		snprintf(LINE(&o), "%lu fps  %lu.%lu Mbps  lost %lu", UL(fps), UL(kbps / 1000), UL(kbps / 100 % 10),
 			 UL(s_session.rx.lost));
@@ -391,6 +427,7 @@ static int update_overlay(u32 started, const char *test)
 		snprintf(LINE(&o), "Hold Select + L1 + R1 and press");
 		snprintf(LINE(&o), "Triangle: fit the picture to the TV");
 		snprintf(LINE(&o), "Square: statistics and input check");
+		snprintf(LINE(&o), "Circle: D-pad as arrow keys, or not");
 		snprintf(LINE(&o), "Start: leave");
 	}
 	if (memcmp(&o, &shown, sizeof(o)) || visible != o.n)
@@ -449,7 +486,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 	memset(res, 0, sizeof(*res));
 	s_last = NULL;
 	s_running = 1;
-	s_quit = s_adjust = s_fit_changed = 0;
+	s_quit = s_adjust = s_cfg_changed = s_note = 0;
 	s_decode_us = s_screen_us = s_input_ms = 0;
 	video_present(0, 0, NULL);
 	audio_start();
@@ -930,7 +967,7 @@ static void connect_to(u32 ip)
 			r = session_start(&s_session, s_sock, ip, s_cfg.key, &challenge, &cfg, s_rx_memory, ui_busy, "Starting the stream");
 			if (r == SESSION_OK) {
 				stream(&res, 0, NULL);
-				if (s_fit_changed)
+				if (s_cfg_changed)
 					save();
 			} else if (r != SESSION_CANCELLED) {
 				ui_message("Cannot start", error_text(r));
@@ -1022,7 +1059,7 @@ static void settings(void)
 {
 	static const int rates[] = {0, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000};
 	const int nrates = sizeof(rates) / sizeof(rates[0]);
-	struct ui_item it[10];
+	struct ui_item it[11];
 	int sel = 0, r, step, i;
 
 	for (;;) {
@@ -1043,14 +1080,16 @@ static void settings(void)
 		strcpy(it[5].value, s_cfg.audio ? "On" : "Off");
 		strcpy(it[6].label, "Picture");
 		strcpy(it[6].value, s_cfg.fit.fill ? "Fill the screen" : "Keep proportions");
-		strcpy(it[7].label, "Get address automatically");
-		strcpy(it[7].value, s_cfg.dhcp ? "Yes" : "No");
-		strcpy(it[8].label, "Own address");
-		ip_text(it[8].value, sizeof(it[8].value), s_cfg.ip);
-		strcpy(it[9].label, "Netmask");
-		ip_text(it[9].value, sizeof(it[9].value), s_cfg.netmask);
+		strcpy(it[7].label, "D-pad");
+		strcpy(it[7].value, s_cfg.dpad_keys ? "Arrow keys" : "Controller");
+		strcpy(it[8].label, "Get address automatically");
+		strcpy(it[8].value, s_cfg.dhcp ? "Yes" : "No");
+		strcpy(it[9].label, "Own address");
+		ip_text(it[9].value, sizeof(it[9].value), s_cfg.ip);
+		strcpy(it[10].label, "Netmask");
+		ip_text(it[10].value, sizeof(it[10].value), s_cfg.netmask);
 
-		r = ui_menu("Settings", it, s_cfg.dhcp ? 8 : 10, &sel, "Left/Right Change  O Save", 0);
+		r = ui_menu("Settings", it, s_cfg.dhcp ? 9 : 11, &sel, "Left/Right Change  O Save", 0);
 		if (r == UI_BACK)
 			break;
 		step = r == UI_LEFT ? -1 : 1;
@@ -1081,12 +1120,15 @@ static void settings(void)
 			s_cfg.fit.fill ^= 1;
 			break;
 		case 7:
-			s_cfg.dhcp ^= 1;
+			s_cfg.dpad_keys ^= 1;
 			break;
 		case 8:
-			ui_edit_ip("Own address", &s_cfg.ip);
+			s_cfg.dhcp ^= 1;
 			break;
 		case 9:
+			ui_edit_ip("Own address", &s_cfg.ip);
+			break;
+		case 10:
 			ui_edit_ip("Netmask", &s_cfg.netmask);
 			break;
 		}
