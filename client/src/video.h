@@ -49,13 +49,17 @@ void video_set_ui(const u8 *canvas);
 
 /* In cpu_ticks(). */
 struct video_timing {
-	u32 done;   /* when the screen is ready; this may be a little later than now */
-	u32 draw;   /* how long the GS takes, which is not the time of the CPU */
+	u32 done;   /* when enough is drawn to show it; this may be a little later than now */
+	u32 first;  /* how long the GS took until then */
+	u32 draw;   /* how long it takes for everything, which is not the time of the CPU */
 	u32 waited; /* how much of the time went by because the last one was not visible yet */
 	u32 vsync;  /* the vertical blank before the one that will show it */
 };
 
 /* Compose the next screen and show it at the next vertical blank. `timing` may be NULL. */
 void video_present(int show_video, int show_ui, struct video_timing *timing);
+
+/* How many screens the TV got while the GS was still busy with the lower part. */
+extern volatile u32 video_early;
 
 #endif

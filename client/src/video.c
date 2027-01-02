@@ -39,11 +39,13 @@
 #define UI_TBW 8  /* 4-bit textures need an even number here */
 #define UI_PAGES 12
 #define STRIP 64
-#define BAND 192 /* lines converted at a time in 1080i */
+#define BAND 192 /* lines drawn at a time in 1080i, because they have to be converted */
+#define BAND_SD 64
 #define MAX_MB 63 /* textures end at 1024 */
 
 int video_ui_w, video_ui_h;
 int video_vsync_sema = -1;
+volatile u32 video_early;
 
 static framebuffer_t s_fb[2];
 static zbuffer_t s_z;
@@ -55,6 +57,7 @@ static struct video_fit s_fit = {0, 0, 100, 100, 0, 0};
 static int s_aspect;
 
 static volatile int s_flip_pending = -1;
+static volatile u32 s_drawing; /* number of the picture that the GS works on, or 0 */
 static volatile u32 s_vsync_at; /* cpu_ticks() */
 static int s_flip_sema = -1;
 
@@ -89,12 +92,39 @@ static void show_buffer(const framebuffer_t *fb)
 		graph_set_framebuffer_filtered(fb->address, fb->width, fb->psm, 0, 0);
 }
 
+/* The GS draws from top to bottom and says after each band how far it is. A band takes
+   it 0.6 ms (1080i: 2 ms), and the TV 2 ms (5.7 ms) plus the time before the first one.
+   So as soon as one is ready, the TV will not catch up with the GS any more. */
+#define LABEL(picture, bands) ((picture) << 8 | (bands))
+
+static int drawn(void)
+{
+	return *GS_REG_CSR & 2;
+}
+
+static int showable(void)
+{
+	u32 label = *GS_REG_SIGLBLID >> 32;
+
+	return drawn() || (label >> 8 == s_drawing && label & 255);
+}
+
+/* Nothing may touch what the GS reads from, or the sign that it has finished, before. */
+static void wait_drawn(void)
+{
+	while (s_drawing && !drawn())
+		;
+	s_drawing = 0;
+}
+
 static int vsync_handler(int cause)
 {
 	(void)cause;
 	s_vsync_at = cpu_ticks();
-	if (s_flip_pending >= 0 && *GS_REG_CSR & 2) { /* and the GS has finished it */
+	if (s_flip_pending >= 0 && showable()) {
 		framebuffer_t *fb = &s_fb[s_flip_pending];
+
+		video_early += !drawn();
 		show_buffer(fb);
 		s_flip_pending = -1;
 		iSignalSema(s_flip_sema);
@@ -408,7 +438,7 @@ int video_init(enum video_mode mode)
 	s_upload[0].chain = packet_init(UPLOAD_QWC, PACKET_NORMAL);
 	s_upload[1].chain = packet_init(UPLOAD_QWC, PACKET_NORMAL);
 	s_ui_upload = packet_init(16, PACKET_NORMAL);
-	s_draw = packet_init(2048, PACKET_NORMAL);
+	s_draw = packet_init(4096, PACKET_NORMAL);
 	if (!s_ui_pixels || !s_upload[0].chain || !s_upload[1].chain || !s_ui_upload || !s_draw)
 		return -1;
 
@@ -439,6 +469,7 @@ void video_set_mode(enum video_mode mode)
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 	while (s_flip_pending >= 0)
 		WaitSema(s_flip_sema);
+	wait_drawn();
 	graph_disable_output();
 	start_mode(mode);
 	video_present(0, 0, NULL); /* what is in the memory now is not a picture */
@@ -565,38 +596,47 @@ static qword_t *draw_layers(qword_t *q, int top, int h, struct rect r, int from,
 	return q;
 }
 
-/* Makes the following go to some other place than the top left corner of `vram`. */
-static qword_t *draw_to(qword_t *q, int vram, int psm, int y, int h)
+/* Makes line `y` of the following go to the top of `vram`, and only columns `x` to
+   `x` + `w` of it. */
+static qword_t *draw_to(qword_t *q, int vram, int psm, int y, int h, int x, int w)
 {
 	PACK_GIFTAG(q, GIF_SET_TAG(4, 0, 0, 0, 0, 1), GIF_REG_AD);
 	q++;
 	q = reg(q, GS_REG_TEXFLUSH, 0);
 	q = reg(q, GS_REG_FRAME_1, GS_SET_FRAME(vram >> 11, (s_width + 63) / 64, psm, 0));
 	q = reg(q, GS_REG_XYOFFSET_1, GS_SET_XYOFFSET(2048 << 4, (2048 + y) << 4));
-	return reg(q, GS_REG_SCISSOR_1, GS_SET_SCISSOR(0, s_width - 1, 0, h - 1));
+	return reg(q, GS_REG_SCISSOR_1, GS_SET_SCISSOR(x, x + w - 1, 0, h - 1));
 }
 
-static qword_t *draw_video(qword_t *q, const framebuffer_t *fb, struct rect r)
+/* Lines `y` to `y` + `n` of the screen. */
+static qword_t *draw_video(qword_t *q, const framebuffer_t *fb, struct rect r, int y, int n)
 {
 	/* 960x544 on 960x540: leave out four lines rather than blur all of them. */
 	int exact = r.w == s_w && s_h >= r.h && s_h - r.h <= 4 && !((s_h - r.h) & 3);
-	int h = exact ? r.h : s_h, top = (s_h - h) / 2, y;
+	int h = exact ? r.h : s_h, top = (s_h - h) / 2;
+	int from = y > r.y ? y - r.y : 0, to = y + n < r.y + r.h ? y + n - r.y : r.h;
+	struct picture band = {s_band_vram, (s_width + 63) / 64, GS_PSM_32, 0, s_width, n, 0, 0};
 
+	if (from >= to)
+		return q;
 	if (fb->psm == GS_PSM_32)
-		return draw_layers(q, top, h, r, 0, r.h);
+		return draw_layers(q, top, h, r, from, to);
 	/* Layers in 16 bits would add up their errors. */
-	for (y = 0; y < s_height; y += BAND) {
-		int from = y > r.y ? y - r.y : 0, to = y + BAND < r.y + r.h ? y + BAND - r.y : r.h;
-		struct picture band = {s_band_vram, (s_width + 63) / 64, GS_PSM_32, 0, s_width, BAND, 0, 0};
+	q = draw_to(q, s_band_vram, GS_PSM_32, y, n, 0, s_width);
+	q = draw_layers(q, top, h, r, from, to);
+	/* Next to a narrow picture, the band has what was there before. */
+	q = draw_to(q, fb->address, fb->psm, 0, s_height, r.x, r.w);
+	q = draw_picture(q, &band, (struct rect){0, y, s_width, n}, r.y + from - y, r.y + to - y, 0, 0);
+	return draw_to(q, fb->address, fb->psm, 0, s_height, 0, s_width);
+}
 
-		if (from >= to)
-			continue;
-		q = draw_to(q, s_band_vram, GS_PSM_32, y, BAND);
-		q = draw_layers(q, top, h, r, from, to);
-		q = draw_to(q, fb->address, fb->psm, 0, s_height);
-		q = draw_picture(q, &band, (struct rect){0, y, s_width, BAND}, r.y + from - y, r.y + to - y, 0, 0);
-	}
-	return q;
+static qword_t *draw_ui(qword_t *q, int y, int n)
+{
+	struct picture ui = {s_ui_vram, UI_TBW, GS_PSM_4, s_clut_vram, video_ui_w, video_ui_h, 0, 0};
+	struct rect r = {(s_width - 2 * video_ui_w) / 2, (s_height - 2 * video_ui_h) / 2, 2 * video_ui_w, 2 * video_ui_h};
+	int from = y > r.y ? y - r.y : 0, to = y + n < r.y + r.h ? y + n - r.y : r.h;
+
+	return from < to ? draw_picture(q, &ui, r, from, to, 1, GS_SET_ALPHA(0, 1, 0, 1, 0)) : q;
 }
 
 /* Where the video goes on the screen. */
@@ -621,12 +661,12 @@ static struct rect video_rect(void)
 	return r;
 }
 
-/* How long the GS takes for what the next screen consists of. That hardly changes,
-   so waiting for it a few times is enough. */
-static u32 draw_time(const struct rect *to, int show_video, int show_ui, u32 sent)
+/* How long the GS takes for what the next screen consists of (`all`), and until it may
+   be shown. That hardly changes, so waiting for it a few times is enough. */
+static u32 draw_time(const struct rect *to, int show_video, int show_ui, u32 sent, u32 *all)
 {
 	static int last[9], left;
-	static u32 ticks;
+	static u32 first, ticks;
 	int now[9] = {to->x, to->y, to->w, to->h, show_video ? s_w : 0, s_h, show_ui, s_mode, 1};
 
 	if (memcmp(now, last, sizeof(now))) {
@@ -635,17 +675,22 @@ static u32 draw_time(const struct rect *to, int show_video, int show_ui, u32 sen
 	}
 	if (left) {
 		left--;
-		while (!(*GS_REG_CSR & 2))
+		while (!showable())
+			;
+		first = cpu_ticks() - sent;
+		while (!drawn())
 			;
 		ticks = cpu_ticks() - sent;
 	}
-	return ticks;
+	*all = ticks;
+	return first;
 }
 
 void video_present(int show_video, int show_ui, struct video_timing *timing)
 {
-	u32 wait = cpu_ticks(), sent, draw, period = video_refresh() == 50 ? 20000 * 295 : 16683 * 295;
-	int enabled;
+	static u32 number;
+	u32 wait = cpu_ticks(), sent, draw, ready, period = video_refresh() == 50 ? 20000 * 295 : 16683 * 295;
+	int enabled, y, band = s_mode == VIDEO_1080I ? BAND : BAND_SD;
 	framebuffer_t *fb = &s_fb[s_back];
 	qword_t *q = s_draw->data + 1;
 	struct rect to = video_rect();
@@ -653,10 +698,13 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 
 	show_video = show_video && s_have_video;
 
-	/* The back buffer is still on screen until the last flip has happened. The GS
-	   has finished everything by then. */
+	/* The back buffer is still on screen until the last flip has happened. The GS may
+	   not even have finished the other one by then. */
 	while (s_flip_pending >= 0)
 		WaitSema(s_flip_sema);
+	wait_drawn();
+	number = (number + 1) & 0xffffff;
+	number += !number;
 	wait = cpu_ticks() - wait;
 
 	q = draw_setup_environment(q, 0, fb, &s_z);
@@ -668,13 +716,14 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 	}
 	if (!show_video || to.w < s_width || to.h < s_height)
 		q = draw_clear(q, 0, 0, 0, s_width, s_height, 0, 0, 0);
-	if (show_video)
-		q = draw_video(q, fb, to);
-	if (show_ui) {
-		struct picture ui = {s_ui_vram, UI_TBW, GS_PSM_4, s_clut_vram, video_ui_w, video_ui_h, 0, 0};
-		struct rect r = {(s_width - 2 * video_ui_w) / 2, (s_height - 2 * video_ui_h) / 2, 2 * video_ui_w, 2 * video_ui_h};
-
-		q = draw_picture(q, &ui, r, 0, r.h, 1, GS_SET_ALPHA(0, 1, 0, 1, 0));
+	for (y = 0; y < s_height; y += band) {
+		if (show_video)
+			q = draw_video(q, fb, to, y, band);
+		if (show_ui)
+			q = draw_ui(q, y, band);
+		PACK_GIFTAG(q, GIF_SET_TAG(1, 0, 0, 0, 0, 1), GIF_REG_AD);
+		q++;
+		q = reg(q, GS_REG_LABEL, GS_SET_LABEL(LABEL(number, y / band + 1), 0xffffffff));
 	}
 	q = draw_finish(q);
 	DMATAG_END(s_draw->data, q - s_draw->data - 1, 0, 0, 0);
@@ -688,13 +737,15 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 	}
 	/* From here on the GS works by itself, and vsync_handler() shows the result. */
 	*GS_REG_CSR = 2;
+	s_drawing = number;
 	s_flip_pending = s_back;
 	sent = cpu_ticks();
 	dma_channel_send_chain(DMA_CHANNEL_GIF, first->data, 1, 0, 0);
-	draw = draw_time(&to, show_video, show_ui, sent);
+	ready = draw_time(&to, show_video, show_ui, sent, &draw);
 	if (timing) {
 		enabled = DIntr();
-		timing->done = sent + draw;
+		timing->done = sent + ready;
+		timing->first = ready;
 		timing->draw = draw;
 		timing->waited = wait;
 		timing->vsync = s_vsync_at;

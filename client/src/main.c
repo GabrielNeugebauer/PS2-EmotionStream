@@ -351,7 +351,8 @@ static u32 s_screen_us, s_input_ms;
 
 struct result {
 	u32 ms, frames, shown, lost, bytes;
-	u64 decode, wait, motion, draw; /* sums over shown frames, in cycles */
+	u64 decode, wait, motion, draw, first; /* sums over shown frames, in cycles */
+	u32 early; /* see video_early */
 	u32 worst;
 	u64 screen_us, input_ms; /* see measure_delay() */
 	u32 delays, inputs;
@@ -492,6 +493,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 	audio_start();
 	net_hold(1);
 	net_times(&before);
+	res->early = video_early;
 	threads = spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
 	threads += spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
 
@@ -551,6 +553,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 
 			video_present(1, overlay, &timing);
 			res->draw += timing.draw;
+			res->first += timing.first;
 			late = measure_delay(res, &timing, begun, ready, input);
 		}
 		if (s_last)
@@ -565,6 +568,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 		WaitSema(s_done_sema);
 	net_hold(0);
 	net_times(&after);
+	res->early = video_early - res->early;
 	res->receive = after.cycles - before.cycles;
 	res->packets = after.packets - before.packets;
 	res->input = s_input_cycles;
@@ -582,6 +586,9 @@ static void stream(struct result *res, u32 limit, const char *test)
 		snprintf(text, sizeof(text), "delay: picture to screen %lu.%lu ms, input to screen %lu ms, shown %lu of %lu",
 			 UL(res->screen_us / res->delays / 1000), UL(res->screen_us / res->delays / 100 % 10),
 			 UL(res->inputs ? res->input_ms / res->inputs : 0), UL(res->shown), UL(res->frames));
+		session_report(&s_session, text);
+		snprintf(text, sizeof(text), "drawing: %lu us, may be shown after %lu us, %lu of %lu were shown before the end",
+			 UL(average_us(res->draw, res->shown)), UL(average_us(res->first, res->shown)), UL(res->early), UL(res->shown));
 		session_report(&s_session, text);
 	}
 	if (s_session.ended != 1)
