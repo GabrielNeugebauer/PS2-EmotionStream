@@ -14,6 +14,7 @@
 
 #include "../src/net.h"
 #include "../src/pad.h"
+#include "../src/rx.h"
 #include "../src/save.h"
 #include "../src/session.h"
 #include "../src/ui.h"
@@ -64,15 +65,10 @@ static void head(struct pm_header *h, int type)
 	h->type = type;
 }
 
+/* The quick one, or there is no time left for the decoder while packets arrive. */
 static u32 adler(const u8 *a, u32 alen, const u8 *b, u32 blen)
 {
-	u32 x = 1, y = 0, i;
-
-	for (i = 0; i < alen + blen; i++) {
-		x = (x + (i < alen ? a[i] : b[i - alen])) % 65521;
-		y = (y + x) % 65521;
-	}
-	return y << 16 | x;
+	return adler32(adler32(1, a, alen), b, blen);
 }
 
 static int fragment(u8 *out, u32 frame, u32 pos, u32 frag)
@@ -185,8 +181,8 @@ static int next_packet(u8 *out)
 	if (s_test && s_pc && s_starts % 5 == 2)
 		return -1; /* a PC that only ever gets its sound across */
 #endif
-	if (s_frame * 1000 / s_fps > now - s_stream_start)
-		return -1;
+	if (s_frame * 1000 / s_fps + s_frag / 6 * 3 / 2 > now - s_stream_start)
+		return -1; /* in bursts of 6, as the hosts do */
 	s_history[s_frame % 16].frame = s_frame;
 	s_history[s_frame % 16].pos = s_pos;
 	n = fragment(out, s_frame, s_pos, s_frag++);

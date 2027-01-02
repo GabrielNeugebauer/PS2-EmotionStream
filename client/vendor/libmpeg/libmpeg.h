@@ -81,6 +81,7 @@ extern const void *MPEG_Frame(int next);
  * CPU. The rest of m_Total is parsing. */
 typedef struct {
 	u32 m_Total, m_Wait, m_Motion;
+	u32 m_Starved; /* waiting in the function of MPEG_SetGate(), not in m_Total */
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
 
@@ -99,6 +100,10 @@ extern void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles);
 /** Have this called now and then while a picture is decoded. The first `rows` rows of
  * macroblocks of `frame` are complete and in memory. */
 extern void MPEG_SetProgress(void (*apFunc)(const void *frame, int rows));
+
+/** Have this called before every slice of a picture, which are counted from 1. It returns
+ * once all of it is on its way to the IPU: 1 at once, 2 after waiting, 0 to give up. */
+extern void MPEG_SetGate(int (*apFunc)(int slice));
 
 /** For measurements: leave out everything that the CPU does after parsing, which
  * tells how long the IPU needs. The pictures are garbage from then on. */

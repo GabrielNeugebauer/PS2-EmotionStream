@@ -79,4 +79,5 @@ with tempfile.TemporaryDirectory() as tmp:
     build_and_run(tmp, f"{ROOT}/tests/teststeady.c", "steady", f"-I{ROOT}/client/src")
     build_and_run(tmp, f"{ROOT}/tests/testarrows.c", "arrows", f"-I{ROOT}/host-windows/src")
     build_and_run(tmp, f"{ROOT}/tests/testnack.c", "nack", f"-I{ROOT}/client/src")
+    build_and_run(tmp, f"{ROOT}/tests/testearly.c", "early", f"-I{ROOT}/client/src")
 print("OK")

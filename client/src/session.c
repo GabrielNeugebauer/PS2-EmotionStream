@@ -317,7 +317,28 @@ static int take_video(struct session *s, const uint8_t *buf, uint32_t n, uint32_
 	}
 	barrier();
 	s->rx_busy = 0;
+	if (rx_news(&s->rx))
+		plat_ready();
 	return ready;
+}
+
+struct rx_slot *session_take(struct session *s)
+{
+	struct rx_slot *slot;
+
+	s->rx.want = 2;
+	barrier();
+	slot = rx_take(&s->rx);
+	if (!slot && !s->rx_busy) { /* otherwise that thread calls rx_news() in a moment */
+		s->rx_busy = 1;
+		barrier();
+		slot = rx_take_early(&s->rx);
+		barrier();
+		s->rx_busy = 0;
+	}
+	if (slot)
+		s->rx.want = 0;
+	return slot;
 }
 
 int session_direct(const uint8_t *data, uint32_t len, uint32_t ip, uint16_t port)
@@ -403,6 +424,8 @@ int session_pump(struct session *s, int wait_ms)
 	n = rx_poll(&s->rx, &nack, plat_ms(), plat_looked());
 	barrier();
 	s->rx_busy = 0;
+	if (rx_news(&s->rx))
+		plat_ready();
 	if (s->rx.unsure)
 		plat_look();
 	if (n) {

@@ -37,8 +37,13 @@ int video_fits(int w, int h); /* can pictures of this size be shown? */
 
 /* Decode one complete MPEG-2 frame. `data` must be 64-byte aligned.
    With show = 0 it only serves as a reference for the next ones.
-   Pictures too large to show are decoded all the same. */
-int video_decode(const u8 *data, u32 size, int show);
+   Pictures too large to show are decoded all the same.
+
+   If `wait` is not NULL, the picture may still be arriving, past the data cache. `wait`
+   returns when at least `slices` begin in what is there, or all of it is, and how many
+   bytes that are, or -1 to give up. `waited` says whether it took any time. */
+typedef int (*video_wait)(void *arg, int slices, int *waited);
+int video_decode(const u8 *data, u32 size, int show, video_wait wait, void *arg);
 
 /* `aspect` is that of the original picture times 1000, or 0 if the picture is
    to cover the whole screen. May be called at any time. */

@@ -82,7 +82,9 @@ static int s_drawable; /* the video fits into its textures */
 
 /* Current access unit, consumed by feed_ipu(). */
 static const u8 *s_au;
-static u32 s_au_qwc;
+static u32 s_au_size, s_au_fed; /* bytes; the IPU gets all of it in the end, filled up to 16 */
+static video_wait s_wait;
+static void *s_wait_arg;
 static int s_pad_left;
 static s64 s_pts;
 
@@ -141,16 +143,70 @@ static int vsync_handler(int cause)
 	return 0;
 }
 
+/* Adds everything up to byte `end` to what the IPU gets. */
+static void feed_more(u32 end)
+{
+	u32 enabler, madr, qwc;
+	int enabled;
+
+	if (end >= s_au_size) {
+		for (end = s_au_size; end & 15; end++)
+			*(volatile u8 *)((u32)&s_au[end] | 0x20000000) = 0;
+		__asm__ __volatile__("sync.l");
+	}
+	end &= ~15;
+	if (end <= s_au_fed)
+		return;
+	/* The channel may still be busy, and can only be changed while it stands still. */
+	enabled = DIntr();
+	enabler = *R_EE_D_ENABLER;
+	*R_EE_D_ENABLEW = enabler | 0x10000;
+	__asm__ __volatile__("sync.l");
+	*R_EE_D4_CHCR &= ~0x100;
+	qwc = *R_EE_D4_QWC;
+	madr = qwc ? *R_EE_D4_MADR : (u32)(s_au + s_au_fed) & 0x1fffffff;
+	*R_EE_D_ENABLEW = enabler;
+	*R_EE_D4_MADR = madr;
+	*R_EE_D4_QWC = qwc + (end - s_au_fed) / 16;
+	*R_EE_D4_CHCR = 0x101;
+	if (enabled)
+		EIntr();
+	s_au_fed = end;
+}
+
+static int all_fed(void)
+{
+	return s_au_fed >= s_au_size;
+}
+
+/* The IPU must never run out of data within a slice: the next bits are read before it
+   is idle, see libmpeg. So each one begins when the one after it has, too. */
+static int s_fed_slices;
+
+static int gate(int slice)
+{
+	int n, waited = 0;
+
+	if (all_fed() || slice < s_fed_slices)
+		return 1;
+	n = s_wait(s_wait_arg, slice + 1, &waited);
+	if (n < 0)
+		return 0;
+	s_fed_slices = slice + 1;
+	feed_more(n);
+	return waited ? 2 : 1;
+}
+
 static int feed_ipu(void *arg)
 {
 	const u8 *src;
 	u32 qwc;
 
 	(void)arg;
-	if (s_au_qwc) {
-		src = s_au;
-		qwc = s_au_qwc;
-		s_au_qwc = 0;
+	if (!all_fed()) { /* only if the slices are not what they should be */
+		if (!gate(s_fed_slices))
+			return 0;
+		return 1;
 	} else if (s_pad_left > 0) {
 		s_pad_left--;
 		src = s_padding;
@@ -504,6 +560,7 @@ int video_init(enum video_mode mode)
 
 	MPEG_Initialize(feed_ipu, NULL, on_sequence, NULL, &s_pts);
 	MPEG_SetProgress(on_progress);
+	MPEG_SetGate(gate);
 
 	video_present(0, 0, NULL);
 	video_present(0, 0, NULL);
@@ -540,13 +597,12 @@ int video_refresh(void)
 	return s_mode == VIDEO_SD && s_pal ? 50 : 60;
 }
 
-int video_decode(const u8 *data, u32 size, int show)
+int video_decode(const u8 *data, u32 size, int show, video_wait wait, void *arg)
 {
-	u32 padded = (size + 15) & ~15;
 	int ok;
 
-	memset((u8 *)data + size, 0, padded - size);
-	SyncDCache((void *)data, (void *)(data + padded));
+	if (!wait)
+		SyncDCache((void *)data, (void *)(data + size + 15));
 
 	/* The picture before the last one should be with the GS long since. */
 	if (s_sent && s_sent == MPEG_Frame(1))
@@ -554,10 +610,18 @@ int video_decode(const u8 *data, u32 size, int show)
 
 	MPEG_BeginAccessUnit();
 	s_au = data;
-	s_au_qwc = padded >> 4;
+	s_au_size = size;
+	s_au_fed = 0;
+	s_wait = wait;
+	s_wait_arg = arg;
+	s_fed_slices = 0;
 	s_pad_left = PAD_FEEDS;
 	s_show = show;
 	s_partial = NULL;
+	if (!wait)
+		feed_more(size);
+	else if (!gate(1)) /* with the headers */
+		return 0;
 	ok = MPEG_DecodeAccessUnit();
 	if (ok && show && s_drawable) {
 		s_have_video = 1;

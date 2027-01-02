@@ -1,7 +1,10 @@
 /* Reassembles video frames from fragments and works out what to ask for again.
    The network thread calls rx_video/rx_poll; the decoder takes finished frames
    with rx_take/rx_release. Frames come out strictly in order, and never after a
-   gap unless the next one is a keyframe. */
+   gap unless the next one is a keyframe.
+
+   The decoder may also start with a frame that is still arriving (rx_take_early): a
+   row of the picture can be decoded once the next one has begun. */
 #ifndef PM_RX_H
 #define PM_RX_H
 
@@ -41,6 +44,9 @@ static inline void copy_packet(uint8_t *to, const uint8_t *from, uint32_t len)
 /* Adler-32, as in zlib. */
 uint32_t adler32(uint32_t sum, const uint8_t *p, uint32_t len);
 
+/* How many slices of an MPEG-2 picture begin here. */
+int rx_slices(const uint8_t *p, uint32_t len);
+
 #define RX_SLOTS 6
 #define RX_FRAME_MAX (PM_MAX_FRAGS * PM_VIDEO_PAYLOAD)
 #define RX_SLOT_BYTES (RX_FRAME_MAX + 64) /* room for alignment padding */
@@ -51,9 +57,16 @@ struct rx_slot {
 	uint32_t size;
 	uint16_t nfrags, got, highest;
 	uint8_t key, input;
-	uint32_t ready_at; /* plat_ticks() */
+	uint32_t first_at, ready_at; /* plat_ticks() when decoding could begin, and when it was complete */
 	uint32_t last_ms, nack_ms;
 	uint32_t have[PM_MAX_FRAGS / 32];
+	uint8_t begins[PM_MAX_FRAGS];     /* how many slices begin in each fragment */
+	uint8_t at_end[PM_MAX_FRAGS];     /* and how many of them in its last bytes */
+	volatile uint16_t arrived;        /* fragments from the start without a gap */
+	volatile uint16_t slices;         /* how many begin in these, with READ_AHEAD bytes after that */
+	volatile uint8_t early;           /* the decoder has it, whatever `state` says */
+	volatile uint8_t given_up;        /* and the rest will not come */
+	volatile uint8_t released;        /* and does not need it any more */
 	uint8_t *data;
 };
 
@@ -65,6 +78,7 @@ struct rx {
 	uint32_t stall_ms; /* since when `next` has been holding others up */
 	int stalled;
 	int unsure;        /* rx_poll() needs a newer `looked` to decide */
+	volatile int want; /* the decoder waits for so many slices of `next`, or 0 */
 	volatile int need_idr;
 	volatile uint32_t lost; /* frames given up on */
 };
@@ -84,7 +98,13 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now, uint32_t looked);
 
 /* Decoder side. */
 struct rx_slot *rx_take(struct rx *rx);
+struct rx_slot *rx_take_early(struct rx *rx); /* not while another thread is in rx_video() or rx_poll() */
 void rx_release(struct rx_slot *slot);
+/* How many bytes of an early frame can be used, if at least `slices` begin in them or it
+   is complete; 0 if not yet, -1 if it was given up. */
+int rx_arrived(const struct rx_slot *slot, int slices);
+/* Whether what the decoder waits for is there. Only says so once. */
+int rx_news(struct rx *rx);
 int rx_ready(const struct rx *rx);
 void rx_lost_reference(struct rx *rx);
 

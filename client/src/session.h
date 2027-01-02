@@ -70,6 +70,9 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
    Returns the number of video frames that became ready. */
 int session_pump(struct session *s, int wait_ms);
 
+/* The next picture for the decoder, or NULL. It may still be arriving, see rx_arrived(). */
+struct rx_slot *session_take(struct session *s);
+
 /* Takes a packet of the picture as soon as it arrives, in whatever thread that is,
    without the detour through session_pump(). */
 enum { SESSION_NOT_DIRECT, SESSION_TAKEN, SESSION_INCOMPLETE /* some of the picture is lost, have session_pump() see to it */ };

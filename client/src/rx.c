@@ -126,6 +126,32 @@ static uint32_t copy_sum(uint32_t sum, uint8_t *to, const uint8_t *from, uint32_
 	return b % 65521 << 16 | a % 65521;
 }
 
+/* The IPU reads further than what it decodes. So a slice only counts as begun once there
+   are some bytes after its start code. */
+#define READ_AHEAD 32
+
+/* Start codes that fall on the end are missed. That only makes the decoder wait for a
+   little more than it needs. */
+int rx_slices(const uint8_t *p, uint32_t len)
+{
+	struct unaligned { uint64_t v; } __attribute__((packed, may_alias));
+	const uint64_t ones = 0x0101010101010101ull;
+	uint32_t i, k;
+	int n = 0;
+
+	for (i = 0; i + 12 <= len; i += 8) {
+		uint64_t x = ((const struct unaligned *)(p + i))->v;
+
+		if (!((x - ones) & ~x & ones << 7)) /* no zero among them */
+			continue;
+		for (k = i; k < i + 8; k++)
+			n += !p[k] && !p[k + 1] && p[k + 2] == 1 && p[k + 3] >= 1 && p[k + 3] <= 0xaf;
+	}
+	for (; i + 4 <= len; i++)
+		n += !p[i] && !p[i + 1] && p[i + 2] == 1 && p[i + 3] >= 1 && p[i + 3] <= 0xaf;
+	return n;
+}
+
 void rx_init(struct rx *rx, uint8_t *memory)
 {
 	int i;
@@ -153,9 +179,26 @@ static void drop_before(struct rx *rx, uint32_t frame)
 
 	for (i = 0; i < RX_SLOTS; i++) {
 		struct rx_slot *s = &rx->slot[i];
-		if ((s->state == FILLING || s->state == COMPLETE) && (int32_t)(s->frame - frame) < 0)
-			s->state = FREE;
+		if ((s->state == FILLING || s->state == COMPLETE) && (int32_t)(s->frame - frame) < 0) {
+			if (s->early)
+				s->given_up = 1; /* free once the decoder knows */
+			else
+				s->state = FREE;
+		}
 	}
+}
+
+/* Early frames that the decoder has finished with before they were complete. */
+static void free_released(struct rx *rx)
+{
+	int i;
+
+	for (i = 0; i < RX_SLOTS; i++)
+		if (rx->slot[i].early && rx->slot[i].released) {
+			rx->slot[i].early = 0;
+			barrier();
+			rx->slot[i].state = FREE;
+		}
 }
 
 static void give_up(struct rx *rx)
@@ -184,6 +227,9 @@ static struct rx_slot *allocate(struct rx *rx, const struct pm_video *v)
 		s->highest = 0;
 		s->nack_ms = 0;
 		memset(s->have, 0, sizeof(s->have));
+		s->arrived = s->slices = 0;
+		s->first_at = s->ready_at = 0;
+		s->early = s->given_up = s->released = 0;
 		s->state = FILLING;
 		return s;
 	}
@@ -195,6 +241,7 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 	struct rx_slot *s;
 	int ready = 0;
 
+	free_released(rx);
 	if (!v->nfrags || v->nfrags > PM_MAX_FRAGS || v->frag >= v->nfrags ||
 	    v->size <= (v->nfrags - 1u) * PM_VIDEO_PAYLOAD || v->size > v->nfrags * PM_VIDEO_PAYLOAD ||
 	    len != (v->frag + 1u < v->nfrags ? PM_VIDEO_PAYLOAD : v->size - v->frag * PM_VIDEO_PAYLOAD))
@@ -232,6 +279,19 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 	s->have[v->frag / 32] |= 1u << (v->frag % 32);
 	if (v->frag > s->highest)
 		s->highest = v->frag;
+	s->begins[v->frag] = rx_slices(payload, len);
+	s->at_end[v->frag] = len > READ_AHEAD ? rx_slices(payload + len - READ_AHEAD, READ_AHEAD) : 0;
+	while (s->arrived < s->nfrags && s->have[s->arrived / 32] >> (s->arrived % 32) & 1) {
+		int begins = s->begins[s->arrived] - s->at_end[s->arrived];
+
+		if (s->arrived)
+			begins += s->at_end[s->arrived - 1];
+		s->arrived++;
+		barrier(); /* the decoder looks at them the other way round */
+		s->slices += begins;
+	}
+	if (!s->first_at && (s->slices > 1 || s->arrived == s->nfrags))
+		s->first_at = plat_ticks();
 	if (++s->got < s->nfrags)
 		return 0;
 	s->state = COMPLETE;
@@ -246,7 +306,7 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 		barrier();
 		s->ready_at = plat_ticks();
 		barrier();
-		s->state = READY;
+		s->state = s->early ? DECODING : READY;
 		rx->next++;
 		rx->stalled = 0;
 		ready++;
@@ -271,6 +331,7 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now, uint32_t looked)
 	int i, last;
 
 	rx->unsure = 0;
+	free_released(rx);
 
 	if (rx->need_idr) {
 		if (rx->idr_ms && now - rx->idr_ms < IDR_REPEAT_MS)
@@ -342,10 +403,53 @@ struct rx_slot *rx_take(struct rx *rx)
 	return best;
 }
 
+struct rx_slot *rx_take_early(struct rx *rx)
+{
+	struct rx_slot *s;
+
+	if (rx->need_idr || rx_ready(rx) || !(s = find(rx, rx->next)) || s->early || s->slices < 2)
+		return NULL;
+	s->early = 1;
+	barrier();
+	return s;
+}
+
+int rx_arrived(const struct rx_slot *slot, int slices)
+{
+	int begun = slot->slices;
+
+	barrier();
+	if (slot->arrived == slot->nfrags)
+		return slot->size;
+	if (slot->given_up)
+		return -1;
+	return begun >= slices ? slot->arrived * PM_VIDEO_PAYLOAD : 0;
+}
+
+int rx_news(struct rx *rx)
+{
+	int i, news = 0;
+
+	if (!rx->want)
+		return 0;
+	for (i = 0; i < RX_SLOTS; i++) {
+		const struct rx_slot *s = &rx->slot[i];
+
+		if (s->early ? !s->released : s->state == FILLING && s->frame == rx->next)
+			news |= rx_arrived(s, rx->want) != 0;
+	}
+	if (news)
+		rx->want = 0;
+	return news;
+}
+
 void rx_release(struct rx_slot *slot)
 {
 	barrier();
-	slot->state = FREE;
+	if (slot->early)
+		slot->released = 1; /* it may not be complete, and another thread busy with it */
+	else
+		slot->state = FREE;
 }
 
 int rx_ready(const struct rx *rx)

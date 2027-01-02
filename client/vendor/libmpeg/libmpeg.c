@@ -144,6 +144,28 @@ void MPEG_SetProgress(void (*apFunc)(const void *, int))
     s_pProgress = apFunc;
 }
 
+static int (*s_pGate)(int);
+
+void MPEG_SetGate(int (*apFunc)(int))
+{
+    s_pGate = apFunc;
+}
+
+/* Returns whether to go on. */
+static inline int _gate(int aSlice)
+{
+    u32 lTime = _cycles();
+    int lGo   = s_pGate ? s_pGate(aSlice) : 1;
+
+    if (lGo != 1) {
+        s_LastBreak = _cycles(); /* others had their turn */
+        s_Times.m_Starved += s_LastBreak - lTime;
+    }
+    if (!lGo)
+        s_MPEG12Ctx.m_SI.m_fEOF = 1;
+    return lGo;
+}
+
 void MPEG_SkipMotion(int afSkip)
 {
     s_SkipMotion = afSkip;
@@ -186,7 +208,7 @@ int MPEG_DecodeAccessUnit(void)
     _mpeg12_picture_data();
     lOK = !s_MPEG12Ctx.m_SI.m_fEOF;
 
-    s_Times.m_Total = _cycles() - lStart;
+    s_Times.m_Total = _cycles() - lStart - s_Times.m_Starved;
     return lOK;
 }
 
@@ -655,6 +677,7 @@ static void _mpeg12_picture_data(void)
 {
     int lMBAMax = s_MPEG12Ctx.m_MBWidth * s_MPEG12Ctx.m_MBHeight;
     _MPEGMacroBlock8 *lpMB = s_MPEG12Ctx.m_pFwdFrame;
+    int lSlice = 0;
     u32 lTime;
 
     s_MPEG12Ctx.m_pFwdFrame = s_MPEG12Ctx.m_pBckFrame;
@@ -665,7 +688,7 @@ static void _mpeg12_picture_data(void)
     s_MPEG12Ctx.m_pRefMotions = NULL;
     s_Simple = s_MPEG12Ctx.m_fMPEG2 && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME && s_MPEG12Ctx.m_fFPFrmDCT && !s_MPEG12Ctx.m_fConsMV;
 
-    while (_mpeg12_slice(lMBAMax) >= 0) {
+    while (_gate(++lSlice) && _mpeg12_slice(lMBAMax) >= 0) {
         if (s_pProgress && s_MPEG12Ctx.m_MCCount && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME) {
             /* The one before the oldest in the queue may still be on its way to the memory. */
             int lDone = (_MPEGMacroBlock8 *)s_MPEG12Ctx.m_MC[s_MPEG12Ctx.m_MCFirst].m_pDst - s_MPEG12Ctx.m_pCurFrame - 1;

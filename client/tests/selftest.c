@@ -6,6 +6,7 @@
 #include <string.h>
 #include <timer.h>
 
+#include "../src/rx.h"
 #include "../src/video.h"
 #include "libmpeg.h"
 
@@ -43,6 +44,31 @@ static void show(const char *s)
 	video_set_ui(canvas);
 }
 
+uint32_t plat_ticks(void)
+{
+	return cpu_ticks();
+}
+
+/* Every other time, the picture comes in packets, just as many as are needed. */
+static const u8 *s_from;
+static u8 *s_to;
+static u32 s_whole, s_here;
+static int s_begun;
+
+static int arriving(void *arg, int slices, int *waited)
+{
+	(void)arg;
+	while (s_begun < slices && s_here < s_whole) {
+		u32 n = s_whole - s_here < PM_VIDEO_PAYLOAD ? s_whole - s_here : PM_VIDEO_PAYLOAD;
+
+		memcpy((void *)((u32)(s_to + s_here) | 0x20000000), s_from + s_here, n);
+		s_begun += rx_slices(s_from + s_here, n);
+		s_here += n;
+		*waited = 1;
+	}
+	return s_here;
+}
+
 int main(void)
 {
 	char text[64];
@@ -64,10 +90,18 @@ int main(void)
 		for (pos = 0, n = 0; pos + 4 <= size_clip; n++) {
 			u32 size, t0;
 			memcpy(&size, clip + pos, 4);
-			memcpy(au, clip + pos + 4, size);
+			if (passes % 2) {
+				s_from = clip + pos + 4;
+				s_to = au;
+				s_whole = size;
+				s_here = s_begun = 0;
+				SyncDCache(au, au + sizeof(au));
+			} else {
+				memcpy(au, clip + pos + 4, size);
+			}
 			pos += 4 + size;
 			t0 = cpu_ticks();
-			if (!video_decode(au, size, 1)) {
+			if (!video_decode(au, size, 1, passes % 2 ? arriving : NULL, NULL)) {
 				printf("SELFTEST bad frame %u\n", n);
 				bad++;
 			}

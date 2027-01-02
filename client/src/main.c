@@ -353,7 +353,9 @@ struct result {
 	u32 ms, frames, shown, lost, bytes;
 	u64 decode, wait, motion, draw, first; /* sums over shown frames, in cycles */
 	u32 early; /* see video_early */
-	u64 queued, flip; /* before decoding, and for the picture before to become visible */
+	u32 begun_early; /* before all of the picture was there */
+	u64 starved;     /* waiting for more of it */
+	u64 after, flip; /* decoding after the last packet, and for the picture before to become visible */
 	u32 worst;
 	u64 screen_us, input_ms; /* see measure_delay() */
 	u32 delays, inputs;
@@ -447,15 +449,18 @@ static struct rx_slot *s_last; /* the last picture of a stream with a limit */
    59.94 pictures a second of the TV. So watch whether, for a while, (nearly) every
    picture could have been shown one blank earlier. Leaving out one makes it so.
    Returns whether to do that. */
-static int measure_delay(struct result *res, const struct video_timing *v, u32 begun, u32 ready, int input)
+static int measure_delay(struct result *res, const struct video_timing *v, u32 first, u32 begun, u32 ready, int input)
 {
 	static u32 n, tight;
 	const u32 period = video_refresh() == 50 ? 20000 : 16683;
-	s32 spare = v->vsync - (ready + (v->done - begun - v->waited));
+	u32 decoded = v->done - v->first - v->waited, work = v->done - begun - v->waited - MPEG_LastTimes()->m_Starved;
+	/* At best, decoding begins with the first packets, and the last row follows the last one. */
+	u32 best = (s32)(ready + v->first - (first + work)) > 0 ? ready + v->first : first + work;
+	s32 spare = v->vsync - best;
 	u32 us = (s32)(v->vsync - ready) / TICKS_PER_US + period, ms;
 	int late = 0;
 
-	res->queued += begun - ready;
+	res->after += (s32)(decoded - ready) > 0 ? decoded - ready : 0;
 	res->flip += v->waited;
 	s_screen_us = s_screen_us ? (s_screen_us * 15 + us) / 16 : us;
 	res->screen_us += us;
@@ -480,6 +485,28 @@ static int measure_delay(struct result *res, const struct video_timing *v, u32 b
 	return late;
 }
 
+/* See video_decode(). */
+static int arriving(void *arg, int slices, int *waited)
+{
+	const struct rx_slot *slot = arg;
+	u32 since = plat_ms();
+	int n;
+
+	while (!(n = rx_arrived(slot, slices))) {
+		if (s_quit || s_session.ended)
+			return -1;
+		if (plat_ms() - since > NO_PICTURE_MS) {
+			s_session.ended = 3;
+			return -1;
+		}
+		*waited = 1;
+		s_session.rx.want = slices;
+		if (!rx_arrived(slot, slices))
+			WaitSema(s_frame_sema);
+	}
+	return n;
+}
+
 /* Runs until the stream ends, or for `limit` ms. */
 static void stream(struct result *res, u32 limit, const char *test)
 {
@@ -502,11 +529,11 @@ static void stream(struct result *res, u32 limit, const char *test)
 
 	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit + 200)) {
 		struct rx_slot *slot;
-		int show, ok, input;
-		u32 t, begun, ready;
+		int show, ok, input, given_up;
+		u32 t, first, begun, ready;
 
 		net_break(); /* what came in the meantime may be newer */
-		slot = rx_take(&s_session.rx);
+		slot = session_take(&s_session);
 		if (test && s_pads[0].buttons & PAD_CIRCLE)
 			s_quit = 1;
 		if (!slot) {
@@ -524,17 +551,22 @@ static void stream(struct result *res, u32 limit, const char *test)
 		/* When behind, skip showing frames to catch up. */
 		show = !late && rx_ready(&s_session.rx) < 2;
 		late = 0;
-		ready = slot->ready_at;
 		input = slot->input;
 		begun = plat_ticks();
-		ok = video_decode(slot->data, slot->size, show);
+		ok = video_decode(slot->data, slot->size, show, arriving, slot);
+		given_up = slot->given_up;
+		first = slot->first_at;
+		ready = slot->ready_at;
+		if (!ready) /* the last packet came this very moment */
+			ready = plat_ticks();
 		if (ok && limit && plat_ms() - started >= limit)
 			s_last = slot; /* keep it, see decode_alone() */
 		else
 			rx_release(slot);
 		need_key = !ok;
 		if (!ok) {
-			rx_lost_reference(&s_session.rx);
+			if (!given_up) /* rx.c knows, and may have a keyframe already */
+				rx_lost_reference(&s_session.rx);
 			continue;
 		}
 		res->frames++;
@@ -546,6 +578,8 @@ static void stream(struct result *res, u32 limit, const char *test)
 			res->decode += m->m_Total;
 			res->wait += m->m_Wait;
 			res->motion += m->m_Motion;
+			res->starved += m->m_Starved;
+			res->begun_early += (s32)(ready - begun) > 0;
 			if (t > res->worst)
 				res->worst = t;
 		}
@@ -557,7 +591,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 			video_present(1, overlay, &timing);
 			res->draw += timing.draw;
 			res->first += timing.first;
-			late = measure_delay(res, &timing, begun, ready, input);
+			late = measure_delay(res, &timing, first, begun, ready, input);
 		}
 		if (s_last)
 			break;
@@ -595,11 +629,14 @@ static void stream(struct result *res, u32 limit, const char *test)
 			 UL(average_us(res->draw, res->shown)), UL(average_us(res->first, res->shown)), UL(res->early), UL(res->shown));
 		session_report(&s_session, text);
 		decode = average_us(res->decode, res->shown);
-		used = average_us(res->queued, res->shown) + decode + average_us(res->flip, res->shown) + average_us(res->first, res->shown);
+		used = average_us(res->after, res->shown) + average_us(res->flip, res->shown) + average_us(res->first, res->shown);
 		total = res->screen_us / res->delays;
-		snprintf(text, sizeof(text), "of the delay: queue %lu, decoding %lu, screen before %lu, drawing %lu, rest and TV %lu us",
-			 UL(average_us(res->queued, res->shown)), UL(decode), UL(average_us(res->flip, res->shown)),
+		snprintf(text, sizeof(text), "decoding %lu, of that in the delay %lu, screen before %lu, drawing %lu, rest and TV %lu us",
+			 UL(decode), UL(average_us(res->after, res->shown)), UL(average_us(res->flip, res->shown)),
 			 UL(average_us(res->first, res->shown)), UL(total > used ? total - used : 0));
+		session_report(&s_session, text);
+		snprintf(text, sizeof(text), "%lu of %lu were begun while they arrived, and waited %lu us for more",
+			 UL(res->begun_early), UL(res->shown), UL(average_us(res->starved, res->shown)));
 		session_report(&s_session, text);
 	}
 	if (s_session.ended != 1)
@@ -759,7 +796,7 @@ static void decode_alone(struct result *res, int draw)
 	memset(res, 0, sizeof(*res));
 	if (!s_last)
 		return;
-	for (i = 0; i < 8 && video_decode(s_last->data, s_last->size, draw); i++) {
+	for (i = 0; i < 8 && video_decode(s_last->data, s_last->size, draw, NULL, NULL); i++) {
 		const MPEGTimes *m = MPEG_LastTimes();
 
 		if (draw)
