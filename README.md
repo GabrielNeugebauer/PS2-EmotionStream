@@ -10,16 +10,15 @@ send H.264, HEVC and AV1, and the PS2 can only decode MPEG-2 in hardware. This
 repository therefore contains both halves: `client/` for the PS2, and for the
 PC `host-windows/` (Windows 10 and 11) and `host/` (Linux).
 
-**Status:** streams to a real console from Linux. The Windows host is new and
-has not been used with a console or on Windows 10/11 yet. See
-[docs/TESTING.md](docs/TESTING.md).
+**Status:** tested on a real PlayStation 2, with both Windows 11 and Linux as
+the PC. See [docs/TESTING.md](docs/TESTING.md) for what has not been tried yet.
 
 ## What you need
 
 - A PS2 that can run homebrew, with an Ethernet port (slim) or network adapter
   (fat), connected by cable.
-- A PC on the same network, by cable if possible: 64-bit Windows 10 or 11, or
-  Linux (tested on Pop!_OS 26.04).
+- A PC on the same network, by cable if possible: 64-bit Windows 10 or 11
+  (tested on 11), or Linux (tested on Pop!_OS 26.04).
 
 ## Set up the PC: Windows
 
