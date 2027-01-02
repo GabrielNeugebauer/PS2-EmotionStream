@@ -23,7 +23,8 @@ looks dark grey there.
 
 ## On real hardware
 
-A PlayStation 2 on a flat TV, in 480i over composite video, has been used with:
+A PlayStation 2 on a flat TV, in 480i over composite video, has been used with the
+following, up to version 1.4.0 and its new menus:
 
 - Windows 11: pairing, games at up to 960x544 and 60 pictures a second, the
   speed test that chooses the resolution, mouse mode, and the controller in
@@ -42,7 +43,6 @@ input; `--source test` replaces the screen with a test picture.
 ## Not tested yet
 
 - Windows 10.
-- The menus of version 1.4.0 on a real console; they ran in the emulator.
 - On Windows: rumble, the GDI fallback, starting games from the
   PS2, and changes of resolution during a stream.
 - The picture adjustment on a real console.
