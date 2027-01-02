@@ -4,6 +4,15 @@ Play your PC's games on a PlayStation 2. The PC captures its screen and sound
 and sends them over the network; the PS2 decodes the video with its MPEG-2
 hardware and sends the controllers back.
 
+![The list of PCs on the PS2](docs/images/menu.png)
+
+- Up to 960x544 at 60 pictures a second, with sound
+- Finds PCs on the network, and finds out by itself which resolution runs smoothly
+- Two controllers, which games see as Xbox 360 controllers, with rumble; or a mouse
+- 480i, 576i or 1080i, fitted to 4:3 and 16:9 TVs
+- Hosts for Windows and Linux; nothing to install on Windows but a driver for the
+  controllers
+
 It works like [Moonlight](https://moonlight-stream.org), but it is a separate
 project and **does not talk to Sunshine or GeForce Experience**: those only
 send H.264, HEVC and AV1, and the PS2 can only decode MPEG-2 in hardware. This
@@ -12,6 +21,30 @@ PC `host-windows/` (Windows 10 and 11) and `host/` (Linux).
 
 **Status:** tested on a real PlayStation 2, with both Windows 11 and Linux as
 the PC. See [docs/TESTING.md](docs/TESTING.md) for what has not been tried yet.
+
+| | |
+|---|---|
+| ![Pairing](docs/images/pairing.png) | ![Settings](docs/images/settings.png) |
+| ![Result of the speed test](docs/images/best-picture.png) | ![Controller test](docs/images/controllers.png) |
+
+These pictures are from an emulator, with made-up names and addresses. The times in the
+speed test are those of a real console.
+
+## How fast it is
+
+Measured by the program during three minutes and a half of a game at 960x544, on a real
+PlayStation 2 with a Windows 11 PC and version 1.3.11:
+
+| | |
+|---|---|
+| From the last packet of a picture to the screen | 14.0 ms on average |
+| From the controller to the screen, without what the TV adds | 45 ms on average |
+| Pictures shown | 12026 of 12034 |
+| Packets that had to be sent again | 274 of 226946; no picture was lost |
+
+To get there, the PS2 decodes each row of a picture while the next ones are still
+arriving, copies finished rows to the graphics chip meanwhile, and shows the picture as
+soon as its upper part is drawn.
 
 ## What you need
 
@@ -24,8 +57,8 @@ the PC. See [docs/TESTING.md](docs/TESTING.md) for what has not been tried yet.
 
 1. Get `PS2-EmotionStream-Host.exe` from the
    [releases](https://github.com/GabrielNeugebauer/PS2-EmotionStream/releases)
-   and start it. Nothing needs to be installed. It is not signed, so Windows SmartScreen warns about it: "More
-   info", then "Run anyway".
+   and start it. Nothing needs to be installed. It is not signed, so Windows
+   SmartScreen warns about it: "More info", then "Run anyway".
 2. Allow it on private networks when Windows Firewall asks.
 3. For controllers in games, install the free
    [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/latest) driver. The
@@ -141,7 +174,8 @@ Developed by [@GabrielNeugebauer](https://github.com/GabrielNeugebauer).
 
 ## Licence
 
-MIT, except `client/vendor` (AFL 2.0, from ps2sdk). The Windows program
+MIT, except `client/vendor` (AFL 2.0, from ps2sdk) and the letters in
+`client/src/font.c` (SIL OFL 1.1, from Fira Sans). The Windows program
 also contains ViGEmClient (MIT) and FFmpeg (LGPL 2.1, see
 [`host-windows/COPYING.LGPLv2.1`](host-windows/COPYING.LGPLv2.1)); `docs/BUILDING.md`
 tells how to rebuild it with another version of FFmpeg.
