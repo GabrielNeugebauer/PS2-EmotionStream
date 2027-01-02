@@ -42,6 +42,8 @@
 #define BAND 192 /* lines drawn at a time in 1080i, because they have to be converted */
 #define BAND_SD 64
 #define MAX_MB 63 /* textures end at 1024 */
+#define PART_ROWS 4 /* of macroblocks that are sent to the GS at a time */
+#define MAX_PARTS ((MAX_MB + PART_ROWS - 1) / PART_ROWS)
 
 int video_ui_w, video_ui_h;
 int video_vsync_sema = -1;
@@ -61,11 +63,16 @@ static volatile u32 s_drawing; /* number of the picture that the GS works on, or
 static volatile u32 s_vsync_at; /* cpu_ticks() */
 static int s_flip_sema = -1;
 
-/* A DMA chain for each of the two pictures that the decoder writes in turn. */
-static struct {
+/* DMA chains for each of the two pictures that the decoder writes in turn. There is one
+   for every few rows, so that they can go to the GS while the rest is being decoded. */
+static struct upload {
 	const void *frame;
 	packet_t *chain;
+	qword_t *first[MAX_PARTS], *last[MAX_PARTS]; /* tags of each part */
 } s_upload[2];
+static int s_show;             /* the picture being decoded will be shown */
+static const void *s_partial;  /* of this one, */
+static int s_parts;            /* so many parts have been sent */
 static packet_t *s_ui_upload, *s_draw;
 static int s_w, s_h, s_have_video;
 static const void *s_fresh; /* decoded, but not uploaded yet */
@@ -205,62 +212,102 @@ static int plane_vram(int plane)
 	return s_video_vram + (plane ? pages8(s_w, s_h) + (plane - 1) * pages8(s_w / 2, s_h / 2) : 0) * PAGE;
 }
 
-/* Build the chain that gathers the three planes from the decoder's macroblocks, in
-   columns as wide as one of them. It goes on with s_draw. */
-static void build_video_upload(qword_t *q, const u8 *frame)
+/* Build the chains that gather the three planes from the decoder's macroblocks, in
+   columns as wide as one of them. */
+static void build_video_upload(struct upload *u, const u8 *frame)
 {
-	int plane, x, y;
+	qword_t *q = u->chain->data;
+	int part, plane, x, y;
 
-	for (plane = 0; plane < 3; plane++) {
-		int size = plane ? 8 : 16, offset = plane ? 192 + 64 * plane : 0, qwc = size * size / 16;
-		int w = s_w / 16 * size;
+	for (part = 0; part * PART_ROWS < s_h / 16; part++) {
+		int row = part * PART_ROWS, rows = s_h / 16 - row < PART_ROWS ? s_h / 16 - row : PART_ROWS;
 
-		DMATAG_CNT(q, 3, 0, 0, 0);
-		q++;
-		PACK_GIFTAG(q, GIF_SET_TAG(2, 0, 0, 0, 0, 1), GIF_REG_AD);
-		q++;
-		PACK_GIFTAG(q, GS_SET_TRXREG(size, s_h / 16 * size), GS_REG_TRXREG);
-		q++;
-		PACK_GIFTAG(q, GS_SET_BITBLTBUF(0, 0, 0, plane_vram(plane) >> 6, (w + 127) / 128 * 2, GS_PSM_8), GS_REG_BITBLTBUF);
-		q++;
-		for (x = 0; x < s_w / 16; x++) {
-			DMATAG_CNT(q, 4, 0, 0, 0);
+		u->first[part] = q;
+		for (plane = 0; plane < 3; plane++) {
+			int size = plane ? 8 : 16, offset = plane ? 192 + 64 * plane : 0, qwc = size * size / 16;
+			int w = s_w / 16 * size;
+
+			DMATAG_CNT(q, 3, 0, 0, 0);
 			q++;
 			PACK_GIFTAG(q, GIF_SET_TAG(2, 0, 0, 0, 0, 1), GIF_REG_AD);
 			q++;
-			PACK_GIFTAG(q, GS_SET_TRXPOS(0, 0, x * size, 0, 0), GS_REG_TRXPOS);
+			PACK_GIFTAG(q, GS_SET_TRXREG(size, rows * size), GS_REG_TRXREG);
 			q++;
-			PACK_GIFTAG(q, GS_SET_TRXDIR(0), GS_REG_TRXDIR);
+			PACK_GIFTAG(q, GS_SET_BITBLTBUF(0, 0, 0, plane_vram(plane) >> 6, (w + 127) / 128 * 2, GS_PSM_8), GS_REG_BITBLTBUF);
 			q++;
-			PACK_GIFTAG(q, GIF_SET_TAG(s_h / 16 * qwc, 1, 0, 0, 2, 0), 0);
-			q++;
-			for (y = 0; y < s_h / 16; y++) {
-				DMATAG_REF(q, qwc, (u32)(frame + (y * (s_w / 16) + x) * 384 + offset), 0, 0, 0);
+			for (x = 0; x < s_w / 16; x++) {
+				DMATAG_CNT(q, 4, 0, 0, 0);
 				q++;
+				PACK_GIFTAG(q, GIF_SET_TAG(2, 0, 0, 0, 0, 1), GIF_REG_AD);
+				q++;
+				PACK_GIFTAG(q, GS_SET_TRXPOS(0, 0, x * size, row * size, 0), GS_REG_TRXPOS);
+				q++;
+				PACK_GIFTAG(q, GS_SET_TRXDIR(0), GS_REG_TRXDIR);
+				q++;
+				PACK_GIFTAG(q, GIF_SET_TAG(rows * qwc, 1, 0, 0, 2, 0), 0);
+				q++;
+				for (y = row; y < row + rows; y++) {
+					DMATAG_REF(q, qwc, (u32)(frame + (y * (s_w / 16) + x) * 384 + offset), 0, 0, 0);
+					q++;
+				}
 			}
 		}
+		u->last[part] = q; /* see send_parts() */
+		DMATAG_END(q, 0, 0, 0, 0);
+		q++;
 	}
-	q->dw[0] = DMATAG(2, 0, DMA_TAG_NEXT, 0, (u32)s_draw->data, 0);
-	q->dw[1] = 0;
-	q++;
-	PACK_GIFTAG(q, GIF_SET_TAG(1, 1, 0, 0, 0, 1), GIF_REG_AD);
-	q++;
-	PACK_GIFTAG(q, 0, GS_REG_TEXFLUSH);
-	q++;
+	u->frame = frame;
+	SyncDCache(u->chain->data, q);
 }
 
-#define UPLOAD_QWC (3 * (4 + MAX_MB * (5 + MAX_MB)) + 3)
+#define UPLOAD_QWC (MAX_PARTS * (3 * (4 + MAX_MB * (5 + PART_ROWS)) + 1))
 
-static packet_t *video_upload(const void *frame)
+static struct upload *video_upload(const void *frame)
 {
-	int i = s_upload[0].frame && s_upload[0].frame != frame;
+	struct upload *u = &s_upload[s_upload[0].frame && s_upload[0].frame != frame];
 
-	if (s_upload[i].frame != frame) {
-		s_upload[i].frame = frame;
-		build_video_upload(s_upload[i].chain->data, frame);
-		SyncDCache(s_upload[i].chain->data, s_upload[i].chain->data + UPLOAD_QWC);
+	if (u->frame != frame)
+		build_video_upload(u, frame);
+	return u;
+}
+
+static int video_parts(void)
+{
+	return (s_h / 16 + PART_ROWS - 1) / PART_ROWS;
+}
+
+/* Sends parts `from` to `to` of a picture, and then what is at `next`, if anything. The
+   channel must be idle. */
+static void send_parts(const struct upload *u, int from, int to, const qword_t *next)
+{
+	for (; from < to; to--) {
+		/* not through the cache */
+		volatile u64 *tag = (volatile u64 *)((u32)u->last[to - 1] | 0x20000000);
+
+		*tag = next ? DMATAG(0, 0, DMA_TAG_NEXT, 0, (u32)next, 0) : DMATAG(0, 0, DMA_TAG_END, 0, 0, 0);
+		next = u->first[to - 1];
 	}
-	return s_upload[i].chain;
+	dma_channel_send_chain(DMA_CHANNEL_GIF, (void *)next, 1, 0, 0);
+}
+
+/* The decoder has finished the first `rows` rows. The GS does everything in order, so
+   it does not matter if it still draws the picture before. */
+static void on_progress(const void *frame, int rows)
+{
+	int ready = rows >= s_h / 16 ? video_parts() : rows / PART_ROWS;
+
+	if (!s_show || !s_drawable)
+		return;
+	if (s_partial != frame) {
+		s_partial = frame;
+		s_parts = 0;
+	}
+	if (ready <= s_parts || *R_EE_D2_CHCR & 0x100)
+		return;
+	__asm__ __volatile__("sync.l");
+	send_parts(video_upload(frame), s_parts, ready, NULL);
+	s_parts = ready;
+	s_sent = frame;
 }
 
 static void forget_video(void)
@@ -268,6 +315,7 @@ static void forget_video(void)
 	s_have_video = 0;
 	s_fresh = s_sent = NULL;
 	s_upload[0].frame = s_upload[1].frame = NULL;
+	s_partial = NULL;
 	s_drawable = s_w && video_fits(s_w, s_h);
 }
 
@@ -455,6 +503,7 @@ int video_init(enum video_mode mode)
 	graph_add_vsync_handler(vsync_handler);
 
 	MPEG_Initialize(feed_ipu, NULL, on_sequence, NULL, &s_pts);
+	MPEG_SetProgress(on_progress);
 
 	video_present(0, 0, NULL);
 	video_present(0, 0, NULL);
@@ -507,6 +556,8 @@ int video_decode(const u8 *data, u32 size, int show)
 	s_au = data;
 	s_au_qwc = padded >> 4;
 	s_pad_left = PAD_FEEDS;
+	s_show = show;
+	s_partial = NULL;
 	ok = MPEG_DecodeAccessUnit();
 	if (ok && show && s_drawable) {
 		s_have_video = 1;
@@ -662,39 +713,45 @@ static struct rect video_rect(void)
 }
 
 /* How long the GS takes for what the next screen consists of (`all`), and until it may
-   be shown. That hardly changes, so waiting for it a few times is enough. */
-static u32 draw_time(const struct rect *to, int show_video, int show_ui, u32 sent, u32 *all)
+   be shown. That hardly changes with the same number of parts to send before, so
+   waiting for it a few times is enough. */
+static u32 draw_time(const struct rect *to, int show_video, int show_ui, int parts, u32 sent, u32 *all)
 {
-	static int last[9], left;
-	static u32 first, ticks;
-	int now[9] = {to->x, to->y, to->w, to->h, show_video ? s_w : 0, s_h, show_ui, s_mode, 1};
+	static int last[9];
+	static struct {
+		int left;
+		u32 first, all;
+	} times[MAX_PARTS + 1], *t;
+	int now[9] = {to->x, to->y, to->w, to->h, show_video ? s_w : 0, s_h, show_ui, s_mode, 1}, i;
 
 	if (memcmp(now, last, sizeof(now))) {
 		memcpy(last, now, sizeof(now));
-		left = 3;
+		for (i = 0; i <= MAX_PARTS; i++)
+			times[i].left = 3;
 	}
-	if (left) {
-		left--;
+	t = &times[parts];
+	if (t->left) {
+		t->left--;
 		while (!showable())
 			;
-		first = cpu_ticks() - sent;
+		t->first = cpu_ticks() - sent;
 		while (!drawn())
 			;
-		ticks = cpu_ticks() - sent;
+		t->all = cpu_ticks() - sent;
 	}
-	*all = ticks;
-	return first;
+	*all = t->all;
+	return t->first;
 }
 
 void video_present(int show_video, int show_ui, struct video_timing *timing)
 {
 	static u32 number;
+	const void *fresh = NULL;
 	u32 wait = cpu_ticks(), sent, draw, ready, period = video_refresh() == 50 ? 20000 * 295 : 16683 * 295;
-	int enabled, y, band = s_mode == VIDEO_1080I ? BAND : BAND_SD;
+	int enabled, y, parts = 0, band = s_mode == VIDEO_1080I ? BAND : BAND_SD;
 	framebuffer_t *fb = &s_fb[s_back];
 	qword_t *q = s_draw->data + 1;
 	struct rect to = video_rect();
-	packet_t *first = s_draw;
 
 	show_video = show_video && s_have_video;
 
@@ -708,6 +765,9 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 	wait = cpu_ticks() - wait;
 
 	q = draw_setup_environment(q, 0, fb, &s_z);
+	PACK_GIFTAG(q, GIF_SET_TAG(1, 0, 0, 0, 0, 1), GIF_REG_AD);
+	q++;
+	q = reg(q, GS_REG_TEXFLUSH, 0); /* for the new picture */
 	if (fb->psm == GS_PSM_16S) {
 		PACK_GIFTAG(q, GIF_SET_TAG(2, 0, 0, 0, 0, 1), GIF_REG_AD);
 		q++;
@@ -731,8 +791,9 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 	if (show_video && s_fresh) {
-		first = video_upload(s_fresh);
-		s_sent = s_fresh;
+		fresh = s_fresh;
+		parts = video_parts() - (s_partial == fresh ? s_parts : 0);
+		s_sent = fresh;
 		s_fresh = NULL;
 	}
 	/* From here on the GS works by itself, and vsync_handler() shows the result. */
@@ -740,8 +801,11 @@ void video_present(int show_video, int show_ui, struct video_timing *timing)
 	s_drawing = number;
 	s_flip_pending = s_back;
 	sent = cpu_ticks();
-	dma_channel_send_chain(DMA_CHANNEL_GIF, first->data, 1, 0, 0);
-	ready = draw_time(&to, show_video, show_ui, sent, &draw);
+	if (parts)
+		send_parts(video_upload(fresh), video_parts() - parts, video_parts(), s_draw->data);
+	else
+		send_parts(NULL, 0, 0, s_draw->data);
+	ready = draw_time(&to, show_video, show_ui, parts, sent, &draw);
 	if (timing) {
 		enabled = DIntr();
 		timing->done = sent + ready;

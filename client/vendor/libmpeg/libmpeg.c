@@ -137,6 +137,13 @@ void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles)
     s_BreakCycles = aCycles;
 }
 
+static void (*s_pProgress)(const void *, int);
+
+void MPEG_SetProgress(void (*apFunc)(const void *, int))
+{
+    s_pProgress = apFunc;
+}
+
 void MPEG_SkipMotion(int afSkip)
 {
     s_SkipMotion = afSkip;
@@ -659,6 +666,13 @@ static void _mpeg12_picture_data(void)
     s_Simple = s_MPEG12Ctx.m_fMPEG2 && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME && s_MPEG12Ctx.m_fFPFrmDCT && !s_MPEG12Ctx.m_fConsMV;
 
     while (_mpeg12_slice(lMBAMax) >= 0) {
+        if (s_pProgress && s_MPEG12Ctx.m_MCCount && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME) {
+            /* The one before the oldest in the queue may still be on its way to the memory. */
+            int lDone = (_MPEGMacroBlock8 *)s_MPEG12Ctx.m_MC[s_MPEG12Ctx.m_MCFirst].m_pDst - s_MPEG12Ctx.m_pCurFrame - 1;
+
+            if (lDone > 0)
+                s_pProgress(s_MPEG12Ctx.m_pCurFrame, lDone / s_MPEG12Ctx.m_MBWidth);
+        }
         if (s_pBreak && _cycles() - s_LastBreak > s_BreakCycles) {
             s_pBreak();
             s_LastBreak = _cycles();
@@ -672,6 +686,8 @@ static void _mpeg12_picture_data(void)
         _mc_run();
     _dma_from_spr_wait();
     s_Times.m_Motion += _cycles() - lTime;
+    if (s_pProgress && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME)
+        s_pProgress(s_MPEG12Ctx.m_pCurFrame, s_MPEG12Ctx.m_MBHeight);
 }
 
 /* calculate motion vector component */

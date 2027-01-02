@@ -96,6 +96,10 @@ extern const MPEGTopCheck *MPEG_TopCheck(void);
 /** Have this called about every so many CPU cycles while a picture is decoded. */
 extern void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles);
 
+/** Have this called now and then while a picture is decoded. The first `rows` rows of
+ * macroblocks of `frame` are complete and in memory. */
+extern void MPEG_SetProgress(void (*apFunc)(const void *frame, int rows));
+
 /** For measurements: leave out everything that the CPU does after parsing, which
  * tells how long the IPU needs. The pictures are garbage from then on. */
 extern void MPEG_SkipMotion(int skip);
