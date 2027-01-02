@@ -22,12 +22,15 @@ struct video {
 	AVCodecContext *enc;
 	AVFrame *frame;
 	AVPacket *packet;
+	double read, encode; /* seconds in all, for the log */
+	int count;
 };
 
 static int open_encoder(struct video *v)
 {
 	const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_MPEG2VIDEO);
 	AVCodecContext *c = v->enc = avcodec_alloc_context3(codec);
+	SYSTEM_INFO system;
 
 	c->width = v->width;
 	c->height = v->height;
@@ -37,7 +40,11 @@ static int open_encoder(struct video *v)
 	c->gop_size = v->fps * 2;
 	c->max_b_frames = 0;
 	c->flags |= AV_CODEC_FLAG_LOW_DELAY; /* removes a frame of delay */
-	c->thread_count = 1;
+	/* Each thread does a part of the same picture, which adds no delay. Leave the game
+	   at least half of the processor. */
+	GetSystemInfo(&system);
+	c->thread_type = FF_THREAD_SLICE;
+	c->thread_count = max(1, min(4, (int)system.dwNumberOfProcessors / 2));
 	/* The small rate control buffer (two frames' worth) keeps frame sizes, and
 	   so transmission times, even. */
 	c->bit_rate = c->rc_max_rate = v->kbps * 1000;
@@ -54,11 +61,15 @@ static int open_encoder(struct video *v)
 
 static void encode(struct video *v, int64_t pts)
 {
+	double start = now();
+
 	v->frame->pts = pts;
 	v->frame->pict_type = InterlockedExchange(&v->want_key, 0) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
 	if (avcodec_send_frame(v->enc, v->frame) < 0)
 		return;
 	while (avcodec_receive_packet(v->enc, v->packet) >= 0) {
+		v->encode += now() - start;
+		v->count++;
 		v->fn(v->arg, v->packet->data, v->packet->size, !!(v->packet->flags & AV_PKT_FLAG_KEY),
 		      v->capture ? capture_aspect(v->capture) : 0, v->input);
 		av_packet_unref(v->packet);
@@ -114,6 +125,7 @@ static DWORD WINAPI video_thread(void *arg)
 		due = max(due + interval, t + interval / 2);
 		if (changed > 0 && av_frame_make_writable(v->frame) >= 0 && capture_read(v->capture, v->frame))
 			have = 1;
+		v->read += now() - t;
 		if (have)
 			encode(v, pts++);
 	}
@@ -155,6 +167,9 @@ void video_stop(struct video *v)
 	WaitForSingleObject(v->thread, INFINITE);
 	CloseHandle(v->thread);
 	CloseHandle(v->started);
+	if (v->count)
+		log_line("PC: reading a picture took %.1f ms, encoding it %.1f ms with %d threads",
+			 v->read * 1000 / v->count, v->encode * 1000 / v->count, v->enc->thread_count);
 	capture_close(v->capture);
 	avcodec_free_context(&v->enc);
 	av_frame_free(&v->frame);
