@@ -171,6 +171,7 @@ int MPEG_DecodeAccessUnit(void)
     lOK = !s_MPEG12Ctx.m_SI.m_fEOF;
 
     s_Times.m_Total = _cycles() - lStart;
+    s_Times.m_fTop  = s_TopState == TOP_TRUSTED;
     return lOK;
 }
 
@@ -584,11 +585,17 @@ static void _xtra_bitinf(void)
         _MPEG_GetBits(8);
 }
 
+static int s_Simple; /* _simple_dec_mb() is enough for this picture */
+
 /* PS2-EmotionStream: finishes the oldest macroblock. It must be complete, apart
    from the reference. */
 static void _mc_run(void)
 {
     _MPEGMotions *lpMotions = &s_MPEG12Ctx.m_MC[s_MPEG12Ctx.m_MCFirst];
+
+    /* It may be this one. If there is another on its way, this one is complete. */
+    if (!s_BDECPending)
+        _ipu_finish_block();
 
     if (s_MPEG12Ctx.m_pRefMotions == lpMotions) {
         _dma_to_spr_wait();
@@ -634,6 +641,7 @@ static void _mpeg12_picture_data(void)
 
     s_MPEG12Ctx.m_MCFirst = s_MPEG12Ctx.m_MCCount = 0;
     s_MPEG12Ctx.m_pRefMotions = NULL;
+    s_Simple = s_MPEG12Ctx.m_fMPEG2 && s_MPEG12Ctx.m_PictStruct == _MPEG_PS_FRAME && s_MPEG12Ctx.m_fFPFrmDCT && !s_MPEG12Ctx.m_fConsMV;
 
     while (_mpeg12_slice(lMBAMax) >= 0) {
         if (s_pBreak && _cycles() - s_LastBreak > s_BreakCycles) {
@@ -838,6 +846,64 @@ static int _mpeg12_dec_mb(
     return 1;
 }
 
+/* PS2-EmotionStream: one component of a motion vector. Returns the new prediction. */
+static inline __attribute__((always_inline)) int _simple_vector(int aPred, int aRSize)
+{
+    int lCode = _motion_code();
+    int lLim  = 16 << aRSize;
+    int lSize;
+
+    if (!lCode)
+        return aPred;
+    if (lCode == -32768) {
+        s_MPEG12Ctx.m_fError = 1;
+        return aPred;
+    }
+    lSize = ((lCode < 0 ? -lCode : lCode) - 1) << aRSize;
+    if (aRSize) {
+        _ipu_need_bits(aRSize);
+        lSize += s_LocalBits >> (32 - aRSize);
+        _ipu_drop_bits(aRSize);
+    }
+    ++lSize;
+    if (lCode > 0) {
+        aPred += lSize;
+        return aPred >= lLim ? aPred - 2 * lLim : aPred;
+    }
+    aPred -= lSize;
+    return aPred < -lLim ? aPred + 2 * lLim : aPred;
+}
+
+/* PS2-EmotionStream: _mpeg12_dec_mb() for what encoders for this program send:
+   whole frames, without anything for interlaced pictures. The IPU has nothing to do
+   until this has started the next block. */
+static inline __attribute__((always_inline)) int _simple_dec_mb(int *apMBType, int aPMV[2][2][2])
+{
+    int lMBType = _mb_type();
+    int lfIntra = lMBType & _MPEG_MBT_INTRA;
+
+    if (!lMBType)
+        return 0;
+    if (lMBType & _MPEG_MBT_QUANT) {
+        _ipu_need_bits(5);
+        s_MPEG12Ctx.m_QScale = s_LocalBits >> 27;
+        _ipu_drop_bits(5);
+    }
+    if (lMBType & _MPEG_MBT_MOTION_FORWARD) {
+        aPMV[0][0][0] = _simple_vector(aPMV[0][0][0], s_MPEG12Ctx.m_FCode[0][0] - 1);
+        aPMV[0][0][1] = _simple_vector(aPMV[0][0][1], s_MPEG12Ctx.m_FCode[0][1] - 1);
+        if (s_MPEG12Ctx.m_fError)
+            return 0;
+    } else {
+        aPMV[0][0][0] = aPMV[0][0][1] = 0;
+    }
+    if (lMBType & (_MPEG_MBT_INTRA | _MPEG_MBT_PATTERN))
+        _ipu_bdec(lfIntra, s_MPEG12Ctx.m_fDCRst, 0, s_MPEG12Ctx.m_QScale, s_MPEG12Ctx.m_pCurMotions->m_pSPRBlk);
+    s_MPEG12Ctx.m_fDCRst = !lfIntra;
+    *apMBType            = lMBType;
+    return 1;
+}
+
 /* PS2-EmotionStream: only whole macroblocks of P pictures are left of this. */
 static void _mpeg12_get_ref(_MPEGMotions *apMotions, int aX, int anY, int aDX, int aDY, int afResidual)
 {
@@ -980,7 +1046,10 @@ static int _mpeg12_slice(int aMBAMax)
         if (!lDone)
             return -1;
 
-        if (!lMBAI) {
+        if (!lMBAI && s_BitsBuffered && (s32)s_LocalBits < 0 && !s_MPEG12Ctx.m_fError) {
+            _ipu_drop_bits(1); /* by far the most common one: the very next */
+            lMBAI = 1;
+        } else if (!lMBAI) {
             if (!_MPEG_ShowBits(23) || s_MPEG12Ctx.m_fError) {
             resync:
                 s_MPEG12Ctx.m_fError = 0;
@@ -997,7 +1066,8 @@ static int _mpeg12_slice(int aMBAMax)
             return -1;
 
         if (lMBAI == 1) {
-            retVal = _mpeg12_dec_mb(&lMBType, &lMotionType, lPMV, lMVFS, lDMVector);
+            retVal = s_Simple ? _simple_dec_mb(&lMBType, lPMV) :
+                     _mpeg12_dec_mb(&lMBType, &lMotionType, lPMV, lMVFS, lDMVector);
 
             if (retVal < 0)
                 return retVal;

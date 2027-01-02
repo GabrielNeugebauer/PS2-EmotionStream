@@ -81,6 +81,7 @@ extern const void *MPEG_Frame(int next);
  * CPU. The rest of m_Total is parsing. */
 typedef struct {
 	u32 m_Total, m_Wait, m_Motion;
+	int m_fTop; /* whether IPU_TOP turned out to work as expected */
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
 

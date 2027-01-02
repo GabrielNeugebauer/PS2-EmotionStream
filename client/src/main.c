@@ -764,9 +764,9 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	MPEG_SkipMotion(1);
 	decode_alone(&alone, 0);
 	MPEG_SkipMotion(0);
-	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: drawing %s, no motion %lu, %lu packets %lu, input %lu",
+	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: drawing %s, no motion %lu%s, %lu packets %lu, input %lu",
 		 cfg.width, cfg.height, cfg.fps, times, UL(average_us(alone.decode, alone.shown)),
-		 UL(res.frames ? res.packets / res.frames : 0), UL(average_us(res.receive, res.frames)),
+		 MPEG_LastTimes()->m_fTop ? "" : "!", UL(res.frames ? res.packets / res.frames : 0), UL(average_us(res.receive, res.frames)),
 		 UL(average_us(res.input, res.frames)));
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");

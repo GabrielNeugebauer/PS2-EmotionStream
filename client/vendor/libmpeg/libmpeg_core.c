@@ -48,7 +48,17 @@ static u32 s_LocalBits;
    does not know about yet. Every command can skip up to 32 bits before it does
    its work, so this goes along with the next one instead of costing one more. */
 static u32 s_Skip;
-static int s_BDECPending;
+static int s_BDECPending; /* whether the IPU has finished the block is not known yet */
+static int s_D3Pending;   /* nor whether all of it has arrived */
+/* PS2-EmotionStream: IPU_TOP has the next 32 bits, and in bit 63 whether the IPU is
+   still busy, so that a single read tells everything that parsing needs. As that is
+   not documented well, it has to agree with IPU_CTRL a number of times first. */
+static u64 s_Top;
+static int s_TopValid;
+static enum { TOP_UNKNOWN, TOP_TRUSTED, TOP_USELESS } s_TopState;
+static int s_TopSeen;
+#define R_TOP ((volatile u64 *)0x10002030)
+#define TOP_CHECKS 1000
 static int s_PCT;
 
 static const u32 s_QmIntra[16] __attribute__((aligned(16))) = {
@@ -136,6 +146,7 @@ void _MPEG_Initialize(_MPEGContext *mc, int (*data_cb)(void *userdata), void *cb
     s_LocalBits     = 0;
     s_Skip          = 0;
     s_BDECPending   = 0;
+    s_D3Pending     = 0;
 }
 
 void _ipu_suspend(void)
@@ -236,11 +247,13 @@ void _MPEG_ResetInput(void)
     s_LocalBits    = 0;
     s_Skip         = 0;
     s_BDECPending  = 0;
+    s_D3Pending    = 0;
     *s_pEOF        = 0;
 }
 
-/* PS2-EmotionStream: give up on a command that never completes. */
-#define IPU_SPIN_LIMIT 2000000
+/* PS2-EmotionStream: give up on a command that never completes. This many looks take
+   some 10 ms, and a block some 5 us. */
+#define IPU_SPIN_LIMIT 20000
 
 static void _ipu_give_up(void)
 {
@@ -517,7 +530,8 @@ int _MPEG_GetMBAI(void)
         _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBAI);
         ret           = _ipu_sync_data() & 0xffff;
 
-        if (ret == 0) {
+        /* PS2-EmotionStream: without an end to the input, this would never stop. */
+        if (ret == 0 || *s_pEOF) {
             return 0;
         }
 
@@ -541,7 +555,10 @@ int _MPEG_GetMBAI(void)
     return mbai;
 }
 
-int _MPEG_GetMBType(void)
+static int _ipu_mb_type(void);
+
+/* PS2-EmotionStream */
+static inline __attribute__((always_inline)) int _mb_type(void)
 {
     /* PS2-EmotionStream: tables B-2 and B-3, by the number of leading zeros.
        The fourth one has one more bit. */
@@ -566,7 +583,16 @@ int _MPEG_GetMBType(void)
         _ipu_drop_bits(top >= 32 ? 1 : 2);
         return top >= 32 ? _MPEG_MBT_INTRA : _MPEG_MBT_QUANT | _MPEG_MBT_INTRA;
     }
+    return _ipu_mb_type();
+}
 
+int _MPEG_GetMBType(void)
+{
+    return _mb_type();
+}
+
+static __attribute__((noinline)) int _ipu_mb_type(void)
+{
     _ipu_sync();
     _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MBTYPE);
     u32 ret = _ipu_sync_data();
@@ -578,10 +604,18 @@ int _MPEG_GetMBType(void)
     return ret;
 }
 
-int _MPEG_GetMotionCode(void)
+static int _ipu_motion_code(void);
+
+/* PS2-EmotionStream */
+static inline __attribute__((always_inline)) int _motion_code(void)
 {
-    short mcode;
     u32 ret;
+
+    /* This one does not need more bits, which would have to come from the IPU. */
+    if (s_BitsBuffered && (s32)s_LocalBits < 0) {
+        _ipu_drop_bits(1);
+        return 0;
+    }
 
     /* PS2-EmotionStream: table B-10, up to 8 bits. The last one is the sign. */
     _ipu_need_bits(8);
@@ -607,6 +641,18 @@ int _MPEG_GetMotionCode(void)
         _ipu_drop_bits(len);
         return ret & 1 ? -size : size;
     }
+    return _ipu_motion_code();
+}
+
+int _MPEG_GetMotionCode(void)
+{
+    return _motion_code();
+}
+
+static __attribute__((noinline)) int _ipu_motion_code(void)
+{
+    short mcode;
+    u32 ret;
 
     _ipu_sync();
     _ipu_command(IPU_COMMAND_VDEC | IPU_COMMAND_VDEC_MCODE);
@@ -656,74 +702,127 @@ void _MPEG_SetPCT(unsigned int arg0)
     *R_EE_IPU_CTRL = (*R_EE_IPU_CTRL & ~0x07000000) | arg0 << 0x18;
 }
 
-void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
+/* PS2-EmotionStream: the block is damaged or will not arrive any more. This picture is
+   lost; _MPEG_ResetInput() clears everything up before the next one. */
+static __attribute__((noinline)) int _ipu_broken(void)
 {
+    _ipu_give_up();
+    s_BDECPending = 0;
+    s_D3Pending   = 0;
+    return 0;
+}
+
+/* PS2-EmotionStream: waits until all of the last block is in the scratchpad. That
+   is soon after the IPU is idle, and the next bits can be used before. */
+static inline int _ipu_finish_block(void)
+{
+    int lSpins = 0;
+
+    if (!s_D3Pending)
+        return 1;
+    s_D3Pending = 0;
+    while (*R_EE_D3_QWC) {
+        if (*R_EE_IPU_CTRL & IPU_CTRL_ECD || ++lSpins > IPU_SPIN_LIMIT)
+            return _ipu_broken();
+    }
+    return 1;
+}
+
+static inline void _ipu_bdec(int mbi, int dcr, int dt, int qsc, void *spaddr)
+{
+    u32 ctrl;
+
+    if (!_ipu_finish_block() || *s_pEOF)
+        return;
+    ctrl = *R_EE_IPU_CTRL;
+    if (ctrl & (IPU_CTRL_BUSY | IPU_CTRL_ECD)) {
+        if (ctrl & IPU_CTRL_ECD) {
+            _ipu_broken();
+            return;
+        }
+        _ipu_sync_busy();
+    }
     *R_EE_D3_MADR = ((u32)spaddr & ~0xf0000000) | 0x80000000;
     *R_EE_D3_QWC  = 0x30;
     *R_EE_D3_CHCR = 0x100;
-    _ipu_sync();
     _ipu_command(IPU_COMMAND_BDEC | mbi << 27 | dcr << 26 | dt << 25 | qsc << 16);
     s_BDECPending = 1;
+    s_D3Pending   = 1;
+    s_TopValid    = 0;
+}
+
+void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
+{
+    _ipu_bdec(mbi, dcr, dt, qsc, spaddr);
+}
+
+static __attribute__((noinline)) int _ipu_block_done_checked(void)
+{
+    if (*R_EE_IPU_CTRL & IPU_CTRL_BUSY) {
+        if (s_TopState == TOP_UNKNOWN) {
+            if ((s64)s_Top >= 0)
+                s_TopState = TOP_USELESS;
+            else if (++s_TopSeen >= TOP_CHECKS)
+                s_TopState = TOP_TRUSTED;
+        }
+        return 0;
+    }
+    s_Top = *R_TOP;
+    if ((s64)s_Top < 0)
+        s_TopState = TOP_USELESS;
+    return s_TopValid = 1;
+}
+
+/* PS2-EmotionStream: after _MPEG_BDEC(), whether the IPU is done with it. */
+static inline int _ipu_block_done(void)
+{
+    if (s_TopValid)
+        return 1;
+    s_Top = *R_TOP;
+    if (s_TopState != TOP_TRUSTED)
+        return _ipu_block_done_checked();
+    return s_TopValid = (s64)s_Top >= 0;
 }
 
 /* PS2-EmotionStream: whether a block is on its way and there is time for other things. */
 static inline int _ipu_busy_with_block(void)
 {
-    return s_BDECPending && *R_EE_IPU_CTRL & IPU_CTRL_BUSY;
+    return s_BDECPending && !_ipu_block_done();
 }
 
-int _MPEG_WaitBDEC(void)
+/* PS2-EmotionStream: looks often whether the block is done, as the IPU has nothing
+   to do from then on, and only now and then at what else may be wrong. */
+static __attribute__((noinline)) int _ipu_wait_block(void)
 {
-    int oldintr;
-    int lSpins = 0;
+    int i, n;
 
-    /* PS2-EmotionStream: the bits at hand are still good if there was no block. */
-    if (!s_BDECPending)
-        return !*s_pEOF;
-    s_BDECPending = 0;
-
-    while (1) {
-        u32 ctrl = *R_EE_IPU_CTRL;
-
-        if (ctrl & IPU_CTRL_BUSY) {
-            _ipu_sync_busy();
-            ctrl = *R_EE_IPU_CTRL;
+    for (n = 0;; n++) {
+        for (i = 0; i < 8; i++) {
+            if (_ipu_block_done())
+                return 1;
         }
-        if ((*s_pEOF != 0)) {
-            break;
-        }
-
-        if (ctrl & IPU_CTRL_ECD) {
-            break;
-        }
-
-        if (*R_EE_D3_QWC == 0) {
-            s_BitsBuffered = 32;
-            s_LocalBits    = *R_EE_IPU_TOP;
-            return 1;
-        }
-        /* PS2-EmotionStream: the block will not arrive any more. */
-        if (++lSpins > IPU_SPIN_LIMIT) {
+        if (*R_EE_IPU_CTRL & IPU_CTRL_ECD)
+            return _ipu_broken();
+        if ((_ipu_needs_bits() || n > 60) && _req_data())
+            return _ipu_broken();
+        if (n > IPU_SPIN_LIMIT / 8) {
             _ipu_give_up();
             return 0;
         }
     }
+}
 
-    _ipu_suspend();
-    *R_EE_IPU_CTRL = IPU_CTRL_RST;
-    _ipu_resume();
-
-    oldintr         = DIntr();
-    *R_EE_D_ENABLEW = *R_EE_D_ENABLER | 0x10000;
-    *R_EE_D3_CHCR   = 0;
-    *R_EE_D_ENABLEW = *R_EE_D_ENABLER & ~0x10000;
-    if (oldintr) {
-        EIntr();
-    }
-    *R_EE_D3_QWC   = 0;
-    s_BitsBuffered = 0;
-    s_LocalBits    = 0;
-    return 0;
+int _MPEG_WaitBDEC(void)
+{
+    /* PS2-EmotionStream: the bits at hand are still good if there was no block. */
+    if (!s_BDECPending)
+        return !*s_pEOF;
+    if (!_ipu_block_done() && !_ipu_wait_block())
+        return 0;
+    s_BDECPending  = 0;
+    s_BitsBuffered = 32;
+    s_LocalBits    = (u32)s_Top;
+    return !*s_pEOF;
 }
 
 /* PS2-EmotionStream: into the scratchpad. Two macroblocks of `qwc` / 24 each, or
