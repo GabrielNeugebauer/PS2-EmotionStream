@@ -84,6 +84,9 @@ typedef struct {
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
 
+/** Have this called about every so many CPU cycles while a picture is decoded. */
+extern void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles);
+
 /** For measurements: leave out everything that the CPU does after parsing, which
  * tells how long the IPU needs. The pictures are garbage from then on. */
 extern void MPEG_SkipMotion(int skip);

@@ -12,7 +12,7 @@
 #define CHUNKS 16
 #define BYTES_PER_MS 192
 #define MAX_QUEUED (45 * BYTES_PER_MS) /* beyond this, drop sound instead of falling behind */
-#define PREROLL (15 * BYTES_PER_MS)    /* silence after an underrun, to absorb jitter */
+#define PREROLL (20 * BYTES_PER_MS)    /* silence after an underrun, to absorb jitter */
 
 extern unsigned char freesd_irx[], audsrv_irx[];
 extern unsigned int size_freesd_irx, size_audsrv_irx;

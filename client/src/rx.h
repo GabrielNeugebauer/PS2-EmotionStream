@@ -18,6 +18,26 @@ static inline uint32_t stamp(uint32_t ms)
 	return (ms - 1) | 1;
 }
 
+/* Packets start 2 bytes off a word boundary, and memcpy() goes byte by byte then.
+   `to` is aligned. */
+static inline void copy_packet(uint8_t *to, const uint8_t *from, uint32_t len)
+{
+	struct unaligned { uint64_t v; } __attribute__((packed, may_alias));
+	const struct unaligned *f = (const void *)from;
+	uint64_t __attribute__((may_alias)) *t = (void *)to;
+	uint32_t i, n = len / 8;
+
+	for (i = 0; i + 4 <= n; i += 4) {
+		uint64_t a = f[i].v, b = f[i + 1].v, c = f[i + 2].v, d = f[i + 3].v;
+		t[i] = a;
+		t[i + 1] = b;
+		t[i + 2] = c;
+		t[i + 3] = d;
+	}
+	for (i *= 8; i < len; i++)
+		to[i] = from[i];
+}
+
 #define RX_SLOTS 6
 #define RX_FRAME_MAX (PM_MAX_FRAGS * PM_VIDEO_PAYLOAD)
 #define RX_SLOT_BYTES (RX_FRAME_MAX + 64) /* room for alignment padding */

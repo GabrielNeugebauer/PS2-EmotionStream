@@ -42,6 +42,10 @@ void plat_audio(const uint8_t *pcm, uint32_t len)
 	s_audio_bytes += len;
 }
 
+void plat_ready(void)
+{
+}
+
 /* linked with -Wl,--wrap=recvfrom */
 ssize_t __real_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *a, socklen_t *l);
 ssize_t __wrap_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *a, socklen_t *l)

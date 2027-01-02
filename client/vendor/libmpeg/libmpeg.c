@@ -124,6 +124,15 @@ const MPEGTimes *MPEG_LastTimes(void)
     return &s_Times;
 }
 
+static void (*s_pBreak)(void);
+static u32 s_BreakCycles, s_LastBreak;
+
+void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles)
+{
+    s_pBreak      = apFunc;
+    s_BreakCycles = aCycles;
+}
+
 void MPEG_SkipMotion(int afSkip)
 {
     s_SkipMotion = afSkip;
@@ -138,6 +147,8 @@ int MPEG_DecodeAccessUnit(void)
 {
     int lOK;
     u32 lStart = _cycles();
+
+    s_LastBreak = lStart;
 
     memset(&s_Times, 0, sizeof(s_Times));
 
@@ -624,8 +635,12 @@ static void _mpeg12_picture_data(void)
     s_MPEG12Ctx.m_MCFirst = s_MPEG12Ctx.m_MCCount = 0;
     s_MPEG12Ctx.m_pRefMotions = NULL;
 
-    while (_mpeg12_slice(lMBAMax) >= 0)
-        ;
+    while (_mpeg12_slice(lMBAMax) >= 0) {
+        if (s_pBreak && _cycles() - s_LastBreak > s_BreakCycles) {
+            s_pBreak();
+            s_LastBreak = _cycles();
+        }
+    }
 
     _MPEG_WaitBDEC();
     lTime = _cycles();

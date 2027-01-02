@@ -11,6 +11,7 @@
 uint32_t plat_ms(void);
 void plat_random(uint8_t *out, int len);
 void plat_audio(const uint8_t *pcm, uint32_t len); /* called from session_pump */
+void plat_ready(void); /* a picture can be decoded; called from session_direct */
 
 struct host {
 	uint32_t ip; /* network byte order */
@@ -38,6 +39,7 @@ struct session {
 	uint32_t input_ms[128];               /* when each input was sent */
 	volatile uint32_t packets, bytes;
 	struct rx rx;
+	volatile int rx_busy; /* only one thread at a time */
 };
 
 enum { SESSION_OK = 0, SESSION_NOT_PAIRED = 1, SESSION_BUSY = 2, SESSION_FAILED = 3, SESSION_TIMEOUT = 4, SESSION_CANCELLED = 5 };
@@ -65,6 +67,11 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 /* Receive and handle packets for up to `wait_ms` when none are waiting.
    Returns the number of video frames that became ready. */
 int session_pump(struct session *s, int wait_ms);
+
+/* Takes a packet of the picture as soon as it arrives, in whatever thread that is,
+   without the detour through session_pump(). */
+enum { SESSION_NOT_DIRECT, SESSION_TAKEN, SESSION_INCOMPLETE /* some of the picture is lost, have session_pump() see to it */ };
+int session_direct(const uint8_t *data, uint32_t len, uint32_t ip, uint16_t port);
 
 void session_input(struct session *s, const struct pm_pad pad[2], uint32_t decode_us);
 void session_report(struct session *s, const char *text);

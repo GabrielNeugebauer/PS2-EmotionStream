@@ -93,6 +93,7 @@ void plat_random(uint8_t *out, int len)
 static volatile int s_running; /* cleared to make the threads finish */
 static volatile int s_quit, s_stats, s_adjust, s_fit_changed;
 static volatile u32 s_decode_us;
+static u32 s_input_cycles; /* what input_thread() has cost during this stream */
 static struct pm_pad s_pads[2]; /* as last read, for the overlay */
 static int s_frame_sema, s_done_sema;
 static u8 s_net_stack[16384] __attribute__((aligned(16)));
@@ -110,7 +111,8 @@ static void net_thread(void *arg)
 			woken = plat_ms();
 			SignalSema(s_frame_sema);
 		}
-		if (plat_ms() - s_session.last_packet_ms > CLIENT_TIMEOUT_MS) {
+		/* signed: another thread may set it after the time was read */
+		if ((s32)(plat_ms() - s_session.last_packet_ms) > CLIENT_TIMEOUT_MS) {
 			s_session.ended = 2;
 			SignalSema(s_frame_sema);
 		}
@@ -122,6 +124,11 @@ static void net_thread(void *arg)
 static int clamp(int v, int low, int high)
 {
 	return v < low ? low : v > high ? high : v;
+}
+
+void plat_ready(void)
+{
+	SignalSema(s_frame_sema);
 }
 
 /* One step of "adjust picture". Returns 0 when the user is done. */
@@ -159,14 +166,16 @@ static void input_thread(void *arg)
 	(void)arg;
 	memset(sent, 0, sizeof(sent));
 	memset(good, 0, sizeof(good));
+	s_input_cycles = 0;
 	while (s_running) {
 		u16 now, fresh;
-		u32 edges;
+		u32 edges, start;
 
 		/* The controllers are read at every vertical blank, but the result gets
 		   here some time after it. Who looks at the blank itself finds what is a
 		   whole picture old, so look often and pass on what is new at once. */
 		DelayThread(POLL_US);
+		start = cpu_ticks();
 		pad_read(pad);
 		for (i = 0; i < 2; i++) {
 			if (pad[i].flags & PM_PAD_CONNECTED) {
@@ -215,6 +224,7 @@ static void input_thread(void *arg)
 		}
 		pad_rumble(0, s_session.rumble[0], s_session.rumble[1]);
 		pad_rumble(1, s_session.rumble[2], s_session.rumble[3]);
+		s_input_cycles += cpu_ticks() - start;
 	}
 	pad_rumble(0, 0, 0);
 	pad_rumble(1, 0, 0);
@@ -295,6 +305,7 @@ struct result {
 	u32 worst;
 	u64 screen_us, input_ms; /* see measure_delay() */
 	u32 delays, inputs;
+	u32 receive, packets, input; /* cycles for all packets, and for the controllers */
 };
 
 static u32 average_us(u64 cycles, u32 frames)
@@ -405,6 +416,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 {
 	int need_key = 0, overlay = 0, late = 0, threads;
 	u32 started = plat_ms(), last_frame = started;
+	struct net_times before, after;
 
 	memset(res, 0, sizeof(*res));
 	s_last = NULL;
@@ -413,14 +425,18 @@ static void stream(struct result *res, u32 limit, const char *test)
 	s_decode_us = s_screen_us = s_input_ms = 0;
 	video_present(0, 0, NULL);
 	audio_start();
+	net_hold(1);
+	net_times(&before);
 	threads = spawn(net_thread, s_net_stack, sizeof(s_net_stack), PRIO_NET);
 	threads += spawn(input_thread, s_input_stack, sizeof(s_input_stack), PRIO_INPUT);
 
 	while (threads == 2 && !s_quit && !s_session.ended && (!limit || plat_ms() - started < limit + 200)) {
-		struct rx_slot *slot = rx_take(&s_session.rx);
+		struct rx_slot *slot;
 		int show, ok, input;
 		u32 t, begun, ready;
 
+		net_break(); /* what came in the meantime may be newer */
+		slot = rx_take(&s_session.rx);
 		if (test && s_pads[0].buttons & PAD_CIRCLE)
 			s_quit = 1;
 		if (!slot) {
@@ -482,6 +498,11 @@ static void stream(struct result *res, u32 limit, const char *test)
 	s_running = 0;
 	while (threads--)
 		WaitSema(s_done_sema);
+	net_hold(0);
+	net_times(&after);
+	res->receive = after.cycles - before.cycles;
+	res->packets = after.packets - before.packets;
+	res->input = s_input_cycles;
 	audio_stop();
 	video_present(0, 0, NULL);
 	if (test)
@@ -637,7 +658,7 @@ static void stream_settings(struct stream_config *cfg, int app, int size, int fp
 static struct step {
 	int size, fps, kbps, ok;
 	u32 us, lost, frames;
-	char details[2][108];
+	char details[2][128]; /* the report takes 107 of them */
 } s_steps[8];
 static int s_nsteps;
 
@@ -730,8 +751,10 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	MPEG_SkipMotion(1);
 	decode_alone(&alone, 0);
 	MPEG_SkipMotion(0);
-	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: while drawing %s, without motion %s",
-		 cfg.width, cfg.height, cfg.fps, times, times_text(more, sizeof(more), &alone));
+	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: drawing %s, no motion %lu, %lu packets %lu, input %lu",
+		 cfg.width, cfg.height, cfg.fps, times, UL(average_us(alone.decode, alone.shown)),
+		 UL(res.frames ? res.packets / res.frames : 0), UL(average_us(res.receive, res.frames)),
+		 UL(average_us(res.input, res.frames)));
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
 	return r == SESSION_OK ? t->ok : -1;
@@ -1166,6 +1189,7 @@ int main(void)
 	}
 	memset(&sema, 0, sizeof(sema));
 	sema.max_count = 1;
+	MPEG_SetBreak(net_break, NET_BREAK_US * TICKS_PER_US);
 	s_frame_sema = CreateSema(&sema);
 	sema.max_count = 2;
 	s_done_sema = CreateSema(&sema);

@@ -21,6 +21,10 @@
 
 #define MAX_BURST 32 /* packets handled per session_pump() call */
 
+static struct session *volatile s_direct; /* for session_direct(), while streaming */
+
+#define barrier() __asm__ __volatile__("" ::: "memory")
+
 static void header(struct pm_header *h, int type)
 {
 	h->magic[0] = 'P';
@@ -235,6 +239,7 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 	uint8_t mac[32];
 	uint32_t start = plat_ms(), sent = 0, from;
 
+	s_direct = NULL;
 	memset(&msg, 0, sizeof(msg));
 	net_flush();
 	header(&msg.h, PM_START);
@@ -272,6 +277,7 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 		s->last_packet_ms = plat_ms();
 		hmac_sha256(key, 16, challenge->host_nonce, 16, msg.client_nonce, 16, s->key);
 		rx_init(&s->rx, rx_memory);
+		s_direct = s;
 		return SESSION_OK;
 	}
 	return SESSION_TIMEOUT;
@@ -304,6 +310,8 @@ static uint32_t adler32(uint32_t sum, const uint8_t *p, uint32_t len)
 
 			for (i = 0; i < rounds; i++, p += 8) {
 				uint64_t x;
+				if (i % 8 == 0)
+					__builtin_prefetch(p + 64);
 				memcpy(&x, __builtin_assume_aligned(p, 8), 8);
 				before_even += even;
 				before_odd += odd;
@@ -337,21 +345,61 @@ static void send_signed(struct session *s, void *msg, int len)
 	send_to(s->sock, s->ip, msg, len);
 }
 
+/* Returns how many pictures became ready, or -1 if another thread is in here. That
+   one runs on when this returns, so waiting for it would be for ever. */
+static int take_video(struct session *s, const uint8_t *buf, uint32_t n)
+{
+	struct pm_video head;
+	uint32_t len = n - sizeof(head);
+	int ready;
+
+	if (n <= sizeof(head))
+		return 0;
+	memcpy(&head, buf, sizeof(head)); /* may not be aligned */
+	if (head.session != s->id || adler32(adler32(1, (const uint8_t *)&head, sizeof(head) - 4), buf + sizeof(head), len) != head.sum)
+		return 0;
+	if (s->rx_busy)
+		return -1;
+	s->rx_busy = 1;
+	barrier();
+	memcpy((void *)s->rumble, head.rumble, 4);
+	s->aspect = head.aspect;
+	ready = rx_video(&s->rx, &head, buf + sizeof(head), len, plat_ms());
+	barrier();
+	s->rx_busy = 0;
+	return ready;
+}
+
+int session_direct(const uint8_t *data, uint32_t len, uint32_t ip, uint16_t port)
+{
+	struct session *s = s_direct;
+	const struct pm_header *h = (const void *)data; /* only bytes in there */
+	struct pm_video head;
+	int ready;
+
+	if (!s || ip != s->ip || port != htons(PM_PORT) || len <= sizeof(head) || h->magic[0] != 'P' || h->magic[1] != 'M' ||
+	    h->version != PM_VERSION || h->type != PM_VIDEO)
+		return SESSION_NOT_DIRECT;
+	ready = take_video(s, data, len);
+	if (ready < 0)
+		return SESSION_NOT_DIRECT;
+	s->last_packet_ms = plat_ms();
+	s->packets++;
+	s->bytes += len;
+	if (ready) {
+		plat_ready();
+		return SESSION_TAKEN;
+	}
+	memcpy(&head, data, sizeof(head));
+	return head.frag + 1 >= head.nfrags ? SESSION_INCOMPLETE : SESSION_TAKEN;
+}
+
 static int handle(struct session *s, const uint8_t *buf, int n)
 {
 	const struct pm_header *h = (const void *)buf;
 
-	if (h->type == PM_VIDEO && n > (int)sizeof(struct pm_video)) {
-		const struct pm_video *v = (const void *)buf;
-		uint32_t len = n - sizeof(*v);
-
-		if (v->session != s->id ||
-		    adler32(adler32(1, buf, sizeof(*v) - 4), buf + sizeof(*v), len) != v->sum)
-			return 0;
-		memcpy((void *)s->rumble, v->rumble, 4);
-		s->aspect = v->aspect;
-		return rx_video(&s->rx, v, buf + sizeof(*v), len, plat_ms());
-	}
+	if (h->type == PM_VIDEO)
+		return take_video(s, buf, n) > 0;
 	if (h->type == PM_AUDIO && n > (int)sizeof(struct pm_audio)) {
 		const struct pm_audio *a = (const void *)buf;
 
@@ -396,7 +444,14 @@ int session_pump(struct session *s, int wait_ms)
 		s->bytes += n;
 		ready += handle(s, buf, n);
 	}
-	if (rx_poll(&s->rx, &nack, plat_ms())) {
+	if (s->rx_busy) /* soon enough next time */
+		return ready;
+	s->rx_busy = 1;
+	barrier();
+	n = rx_poll(&s->rx, &nack, plat_ms());
+	barrier();
+	s->rx_busy = 0;
+	if (n) {
 		header(&nack.h, PM_NACK);
 		nack.session = s->id;
 		nack.seq = ++s->nack_seq;
@@ -440,6 +495,7 @@ void session_stop(struct session *s)
 	struct pm_stop msg;
 	int i;
 
+	s_direct = NULL;
 	/* Repeated because it is not acknowledged; the host also times out. */
 	for (i = 0; i < 3; i++) {
 		header(&msg.h, PM_STOP);

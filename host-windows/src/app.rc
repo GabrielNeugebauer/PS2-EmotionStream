@@ -2,8 +2,8 @@
 1 RT_MANIFEST "app.manifest"
 1 ICON "app.ico"
 1 VERSIONINFO
-FILEVERSION 1,3,1,0
-PRODUCTVERSION 1,3,1,0
+FILEVERSION 1,3,2,0
+PRODUCTVERSION 1,3,2,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -12,8 +12,8 @@ BEGIN
       VALUE "CompanyName", "GabrielNeugebauer"
       VALUE "FileDescription", "PS2-EmotionStream"
       VALUE "ProductName", "PS2-EmotionStream"
-      VALUE "FileVersion", "1.3.1"
-      VALUE "ProductVersion", "1.3.1"
+      VALUE "FileVersion", "1.3.2"
+      VALUE "ProductVersion", "1.3.2"
       VALUE "LegalCopyright", "MIT licence; includes FFmpeg (LGPL 2.1) and ViGEmClient (MIT)"
     END
   END

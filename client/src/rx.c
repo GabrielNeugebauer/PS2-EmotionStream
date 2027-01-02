@@ -113,7 +113,7 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 	if (s->have[v->frag / 32] >> (v->frag % 32) & 1)
 		return 0;
 	s->have[v->frag / 32] |= 1u << (v->frag % 32);
-	memcpy(s->data + v->frag * PM_VIDEO_PAYLOAD, payload, len);
+	copy_packet(s->data + v->frag * PM_VIDEO_PAYLOAD, payload, len);
 	if (v->frag > s->highest)
 		s->highest = v->frag;
 	if (++s->got < s->nfrags)

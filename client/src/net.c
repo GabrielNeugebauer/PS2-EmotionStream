@@ -21,6 +21,10 @@ IRX(smap);
 
 /* Ahead of the driver's receiving thread (0x59), see net_listen(). */
 #define PRIO_LISTEN 0x58
+#define PRIO_DRIVER 0x59
+/* Behind the decoder while it is streaming, see net_hold(). */
+#define PRIO_HELD 0x61
+#define PRIO_LAST 0x62
 #define QUEUE 256 /* packets */
 #define BATCH 8   /* as many may wait for the end of a picture */
 #define UDP_DATA (14 + 20 + 8) /* where it starts in an Ethernet frame */
@@ -43,6 +47,10 @@ static volatile int s_waiting; /* for s_arrived */
 static int s_arrived;          /* a semaphore: look at the queue again */
 static u16 s_port;             /* of our socket, in network order */
 static u8 s_stack[8192] __attribute__((aligned(16)));
+static int s_driver;           /* the thread of the driver that passes on what arrives */
+static int s_pause, s_resume;  /* semaphores, see net_break() */
+static u8 s_last_stack[2048] __attribute__((aligned(16)));
+static struct net_times s_times;
 
 static int load(void *irx, unsigned int size)
 {
@@ -112,25 +120,6 @@ void net_mac(u8 mac[6])
 		memcpy(mac, info.hw_addr, 6);
 }
 
-/* Packets start 2 bytes off a word boundary, and memcpy() goes byte by byte then. */
-static void copy(u8 *to, const u8 *from, u32 len)
-{
-	struct unaligned { u64 v; } __attribute__((packed, may_alias));
-	const struct unaligned *f = (const void *)from;
-	u64 __attribute__((may_alias)) *t = (void *)to;
-	u32 i, n = len / 8;
-
-	for (i = 0; i + 4 <= n; i += 4) {
-		u64 a = f[i].v, b = f[i + 1].v, c = f[i + 2].v, d = f[i + 3].v;
-		t[i] = a;
-		t[i + 1] = b;
-		t[i + 2] = c;
-		t[i + 3] = d;
-	}
-	for (i *= 8; i < len; i++)
-		to[i] = from[i];
-}
-
 /* Whether the reader should look at this now. A picture is of no use before its
    last fragment, so the ones before that do not need to interrupt the decoder.
    What comes out of order is a repetition that something may be waiting for. */
@@ -148,6 +137,15 @@ static int urgent(const u8 *data, u32 len)
 	return !in_order || v->frag + 1 >= v->nfrags;
 }
 
+/* Lets the reader see to something, if it is waiting. */
+static void look(void)
+{
+	if (s_waiting) {
+		s_waiting = 0;
+		SignalSema(s_arrived);
+	}
+}
+
 /* Called by both threads that receive, and one may interrupt the other. */
 static void push(const u8 *data, u32 len, u32 ip, u16 port)
 {
@@ -160,24 +158,24 @@ static void push(const u8 *data, u32 len, u32 ip, u16 port)
 		EIntr();
 	if (full)
 		return;
-	copy(s_queue[i].data, data, len);
+	copy_packet(s_queue[i].data, data, len);
 	s_queue[i].ip = ip;
 	s_queue[i].port = port;
 	s_queue[i].len = len;
 	barrier();
 	s_queue[i].ready = 1;
 	barrier();
-	if ((urgent(s_queue[i].data, len) || s_head - s_tail >= BATCH) && s_waiting) {
-		s_waiting = 0;
-		SignalSema(s_arrived);
-	}
+	if (urgent(s_queue[i].data, len) || s_head - s_tail >= BATCH)
+		look();
 }
 
 int net_frame(const u8 *e, u32 size)
 {
-	u32 len, ip;
+	u32 len, ip, start;
 	u16 port;
 
+	if (!s_driver)
+		s_driver = GetThreadId();
 	/* IPv4 without options, not a part of something larger, UDP, for us */
 	if (!s_port || size < UDP_DATA || e[12] != 8 || e[13] != 0 || e[14] != 0x45 ||
 	    (e[20] & 0x3f) || e[21] || e[23] != 17 || memcmp(e + 36, &s_port, 2))
@@ -187,8 +185,47 @@ int net_frame(const u8 *e, u32 size)
 		return 0;
 	memcpy(&ip, e + 26, 4);
 	memcpy(&port, e + 34, 2);
-	push(e + UDP_DATA, len, ip, port);
+	start = cpu_ticks();
+	switch (session_direct(e + UDP_DATA, len, ip, port)) {
+	case SESSION_NOT_DIRECT:
+		push(e + UDP_DATA, len, ip, port);
+		break;
+	case SESSION_INCOMPLETE:
+		look();
+		break;
+	}
+	s_times.cycles += cpu_ticks() - start;
+	s_times.packets++;
 	return 1;
+}
+
+void net_hold(int hold)
+{
+	if (s_driver)
+		ChangeThreadPriority(s_driver, hold ? PRIO_HELD : PRIO_DRIVER);
+}
+
+/* Runs when nothing else wants to, which is how net_break() knows. */
+static void last_thread(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		WaitSema(s_pause);
+		SignalSema(s_resume);
+	}
+}
+
+void net_break(void)
+{
+	if (!s_driver)
+		return;
+	SignalSema(s_pause);
+	WaitSema(s_resume);
+}
+
+void net_times(struct net_times *t)
+{
+	*t = s_times;
 }
 
 /* The driver's thread passes each packet to lwIP here. What belongs to the
@@ -234,6 +271,17 @@ int net_listen(int sock)
 	memset(&sema, 0, sizeof(sema));
 	sema.max_count = 1;
 	s_arrived = CreateSema(&sema);
+	s_pause = CreateSema(&sema);
+	s_resume = CreateSema(&sema);
+	memset(&th, 0, sizeof(th));
+	th.func = last_thread;
+	th.stack = s_last_stack;
+	th.stack_size = sizeof(s_last_stack);
+	th.gp_reg = &_gp;
+	th.initial_priority = PRIO_LAST;
+	id = CreateThread(&th);
+	if (s_pause < 0 || s_resume < 0 || id < 0 || StartThread(id, NULL) < 0)
+		return -1;
 	memset(&th, 0, sizeof(th));
 	th.func = listen_thread;
 	th.stack = s_stack;
@@ -297,9 +345,11 @@ int net_receive(const u8 **data, uint32_t *ip, uint16_t *port, int wait_ms)
 		s_waiting = 1;
 		barrier();
 		if (!s_queue[i].ready)
-			WaitSema(s_arrived); /* or a leftover signal, so look again */
+			WaitSema(s_arrived);
 		s_waiting = 0;
 		ReleaseTimerAlarm(alarm);
+		if (!s_queue[i].ready) /* time is up, or look() */
+			return -1;
 	}
 	barrier();
 	*data = s_queue[i].data;

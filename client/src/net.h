@@ -33,6 +33,22 @@ int net_receive(const u8 **data, uint32_t *ip, uint16_t *port, int wait_ms);
 /* Takes an Ethernet frame if it is for the socket. Returns whether it was. */
 int net_frame(const u8 *frame, u32 size);
 
+/* While a picture is being decoded, the next one is of no use. But receiving it
+   takes time from the decoder, and its instructions and data out of the caches. So
+   during a stream the driver only gets to run while the decoder (priority 0x60) has
+   nothing to do, or takes a break. The driver has room for 64 packets; 45 Mbps, as
+   fast as the PC sends, fill that in 16 ms. Other threads are not affected. */
+void net_hold(int hold);
+#define NET_BREAK_US 5000 /* never decode for longer without one */
+void net_break(void);
+
+/* What receiving has cost since the beginning. The driver's own work, before it
+   passes on a packet, is not in there. */
+struct net_times {
+	u32 cycles, packets;
+};
+void net_times(struct net_times *t);
+
 /* Forgets everything that has arrived so far. */
 void net_flush(void);
 
