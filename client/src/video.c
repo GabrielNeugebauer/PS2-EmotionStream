@@ -491,8 +491,13 @@ void video_set_ui(const u8 *canvas)
 
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 	for (y = 0; y < video_ui_h; y++, canvas += UI_MAX_W)
-		for (x = 0; x < video_ui_w; x += 2)
-			*out++ = canvas[x] | canvas[x + 1] << 4;
+		for (x = 0; x < video_ui_w; x += 8, out += 4) {
+			u64 __attribute__((may_alias)) v = *(const u64 __attribute__((may_alias)) *)&canvas[x];
+
+			v = (v | v >> 4) & 0x00ff00ff00ff00ffull;
+			v = (v | v >> 8) & 0x0000ffff0000ffffull;
+			*(u32 __attribute__((may_alias)) *)out = v | v >> 16;
+		}
 	SyncDCache(s_ui_pixels, out);
 	dma_channel_send_chain(DMA_CHANNEL_GIF, s_ui_upload->data, s_ui_upload->qwc, 0, 0);
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);

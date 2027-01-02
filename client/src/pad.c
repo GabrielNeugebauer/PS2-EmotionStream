@@ -1,5 +1,6 @@
 #include "pad.h"
 
+#include <kernel.h>
 #include <loadfile.h>
 #include <stdio.h>
 #include <string.h>
@@ -62,6 +63,25 @@ static void configure(int port)
 		s_pad[port].setup = DONE;
 		break;
 	}
+}
+
+/* PADMAN of rom0: writes the state of a controller to both halves of the first 128
+   bytes in turns, and each begins with a counter. */
+int pad_changed(void)
+{
+	static u32 seen;
+	u32 sum = 0;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		const volatile u32 *count = UNCACHED_SEG(s_pad[i].buf);
+
+		sum += count[0] + count[16];
+	}
+	if (sum == seen)
+		return 0;
+	seen = sum;
+	return 1;
 }
 
 void pad_read(struct pm_pad out[2])

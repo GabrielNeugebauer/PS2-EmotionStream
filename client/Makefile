@@ -7,7 +7,7 @@ EE_BIN = emotionstream.elf
 IRX = ps2dev9 netman smap freesd audsrv
 OBJ = main ui save net session rx sha256 audio pad video
 
-EE_OBJS = $(OBJ:%=build/%.o) $(IRX:%=build/%_irx.o) $(MPEG_OBJS)
+EE_OBJS = $(OBJ:%=build/%.o) $(IRX:%=build/%_irx.o) build/rpc_server.o $(MPEG_OBJS)
 MPEG_OBJS = build/libmpeg.o build/libmpeg_op.o
 TEST_OBJS = build/selftest.o build/clip.o build/video.o $(MPEG_OBJS)
 
@@ -27,6 +27,10 @@ build/%.o: src/%.c
 build/%.o: vendor/libmpeg/%.c
 	$(DIR_GUARD)
 	$(EE_C_COMPILE) -w -c $< -o $@
+
+build/%.o: vendor/netman/%.c
+	$(DIR_GUARD)
+	$(EE_C_COMPILE) -c $< -o $@
 
 build/%.o: vendor/libmpeg/%.s
 	$(DIR_GUARD)

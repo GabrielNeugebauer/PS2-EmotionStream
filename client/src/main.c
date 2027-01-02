@@ -52,7 +52,12 @@ uint32_t plat_ticks(void)
 uint32_t plat_ms(void)
 {
 	/* Not clock(): clock_t has 32 bits here and wraps after 71 minutes. */
-	return (uint32_t)(GetTimerSystemTime() / (kBUSCLK / 1000));
+	u64 t = GetTimerSystemTime() >> 14;
+
+	/* Divided by kBUSCLK / 1000 = 9 << 14, as a rule without a 64-bit division: this
+	   is called for every packet. */
+	_Static_assert(kBUSCLK / 1000 == 9 << 14, "another clock");
+	return t >> 32 ? (u32)(t / 9) : (u32)t / 9;
 }
 
 static u8 s_pool[32];
@@ -158,7 +163,7 @@ static int adjust(struct video_fit *f, u32 pressed, u16 held)
 static void input_thread(void *arg)
 {
 	struct pm_pad pad[2], sent[2], good[2];
-	u32 sent_ms = 0, good_ms[2] = {0, 0};
+	u32 sent_ms = 0, read_ms = 0, good_ms[2] = {0, 0};
 	u16 before = 0;
 	int i;
 	int ignore = 0; /* until everything is released, so that no press leaks into the game */
@@ -176,6 +181,11 @@ static void input_thread(void *arg)
 		   whole picture old, so look often and pass on what is new at once. */
 		DelayThread(POLL_US);
 		start = cpu_ticks();
+		if (!pad_changed() && plat_ms() - read_ms < 16) {
+			s_input_cycles += cpu_ticks() - start;
+			continue;
+		}
+		read_ms = plat_ms();
 		pad_read(pad);
 		for (i = 0; i < 2; i++) {
 			if (pad[i].flags & PM_PAD_CONNECTED) {
@@ -316,7 +326,7 @@ static u32 average_us(u64 cycles, u32 frames)
 /* Redraws the overlay when it is due. Returns whether there is one. */
 static int update_overlay(u32 started, const char *test)
 {
-	static struct ui_overlay o;
+	static struct ui_overlay o, shown;
 	static u32 stream, drawn, since, bytes, frames, fps, kbps;
 	static int visible;
 	u32 now = plat_ms(), dt;
@@ -336,7 +346,7 @@ static int update_overlay(u32 started, const char *test)
 		bytes = s_session.bytes;
 		frames = 0;
 	}
-	if (now - drawn < 100)
+	if (now - drawn < (s_adjust ? 100 : test ? 500 : 250)) /* takes a good part of a picture's time */
 		return visible;
 	drawn = now;
 
@@ -366,8 +376,9 @@ static int update_overlay(u32 started, const char *test)
 		snprintf(LINE(&o), "Square: statistics and input check");
 		snprintf(LINE(&o), "Start: leave");
 	}
-	if (o.n || visible)
+	if (memcmp(&o, &shown, sizeof(o)) || visible != o.n)
 		ui_overlay(&o);
+	shown = o;
 	visible = o.n;
 	return visible;
 }
@@ -1183,6 +1194,8 @@ int main(void)
 	}
 
 	s_rx_memory = memalign(64, RX_SLOTS * RX_SLOT_BYTES);
+	if (s_rx_memory)
+		SyncDCache(s_rx_memory, s_rx_memory + RX_SLOTS * RX_SLOT_BYTES);
 	if (video_init(s_cfg.screen == VIDEO_SD ? VIDEO_SD : VIDEO_1080I) < 0 || !s_rx_memory) {
 		printf("emotionstream: out of memory\n");
 		SleepThread();

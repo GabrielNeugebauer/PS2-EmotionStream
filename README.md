@@ -134,7 +134,7 @@ Developed by [@GabrielNeugebauer](https://github.com/GabrielNeugebauer).
 
 ## Licence
 
-MIT, except `client/vendor/libmpeg` (AFL 2.0, from ps2sdk). The Windows program
+MIT, except `client/vendor` (AFL 2.0, from ps2sdk). The Windows program
 also contains ViGEmClient (MIT) and FFmpeg (LGPL 2.1, see
 [`host-windows/COPYING.LGPLv2.1`](host-windows/COPYING.LGPLv2.1)); `docs/BUILDING.md`
 tells how to rebuild it with another version of FFmpeg.

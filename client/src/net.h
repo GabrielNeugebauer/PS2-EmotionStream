@@ -30,7 +30,9 @@ int net_listen(int sock);
    there are too many. */
 int net_receive(const u8 **data, uint32_t *ip, uint16_t *port, int wait_ms);
 
-/* Takes an Ethernet frame if it is for the socket. Returns whether it was. */
+/* Takes an Ethernet frame if it is for the socket. Returns whether it was. Called by
+   the thread of the driver (see vendor/netman) before lwIP gets to see the frame: it
+   saves a good part of the work for each of the 2000 packets a second. */
 int net_frame(const u8 *frame, u32 size);
 
 /* While a picture is being decoded, the next one is of no use. But receiving it

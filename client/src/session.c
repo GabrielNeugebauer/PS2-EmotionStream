@@ -283,58 +283,6 @@ int session_start(struct session *s, int sock, uint32_t ip, const uint8_t key[16
 	return SESSION_TIMEOUT;
 }
 
-/* The sum of four 16-bit numbers. */
-static inline uint32_t sum4(uint64_t x)
-{
-	return (x & 0xffff) + (x >> 16 & 0xffff) + (x >> 32 & 0xffff) + (uint32_t)(x >> 48);
-}
-
-/* Adler-32, as in zlib. Every byte of the stream goes through here, so it takes
-   eight at a time (little endian): the even and the odd ones are added up as four
-   16-bit numbers each, which cannot overflow within 22 rounds. */
-static uint32_t adler32(uint32_t sum, const uint8_t *p, uint32_t len)
-{
-	const uint64_t mask = 0x00ff00ff00ff00ffull;
-	uint32_t a = sum & 0xffff, b = sum >> 16;
-
-	while (len) {
-		uint32_t n = len > 5552 ? 5552 : len; /* no overflow before the modulo */
-		len -= n;
-		for (; n && (uintptr_t)p % 8; n--) {
-			a += *p++;
-			b += a;
-		}
-		while (n >= 8) {
-			uint32_t rounds = n / 8 > 22 ? 22 : n / 8, i;
-			uint64_t even = 0, odd = 0, before_even = 0, before_odd = 0;
-
-			for (i = 0; i < rounds; i++, p += 8) {
-				uint64_t x;
-				if (i % 8 == 0)
-					__builtin_prefetch(p + 64);
-				memcpy(&x, __builtin_assume_aligned(p, 8), 8);
-				before_even += even;
-				before_odd += odd;
-				even += x & mask;
-				odd += x >> 8 & mask;
-			}
-			b += rounds * 8 * a + 8 * (sum4(before_even) + sum4(before_odd));
-			/* within eight bytes, the first counts eight times and so on */
-			b += 8 * (even & 0xffff) + 6 * (even >> 16 & 0xffff) + 4 * (even >> 32 & 0xffff) + 2 * (even >> 48);
-			b += 7 * (odd & 0xffff) + 5 * (odd >> 16 & 0xffff) + 3 * (odd >> 32 & 0xffff) + (odd >> 48);
-			a += sum4(even) + sum4(odd);
-			n -= rounds * 8;
-		}
-		while (n--) {
-			a += *p++;
-			b += a;
-		}
-		a %= 65521;
-		b %= 65521;
-	}
-	return b << 16 | a;
-}
-
 /* Sign and send a message whose last PM_MAC_LEN bytes are the MAC. */
 static void send_signed(struct session *s, void *msg, int len)
 {
@@ -347,7 +295,7 @@ static void send_signed(struct session *s, void *msg, int len)
 
 /* Returns how many pictures became ready, or -1 if another thread is in here. That
    one runs on when this returns, so waiting for it would be for ever. */
-static int take_video(struct session *s, const uint8_t *buf, uint32_t n)
+static int take_video(struct session *s, const uint8_t *buf, uint32_t n, uint32_t now)
 {
 	struct pm_video head;
 	uint32_t len = n - sizeof(head);
@@ -356,15 +304,17 @@ static int take_video(struct session *s, const uint8_t *buf, uint32_t n)
 	if (n <= sizeof(head))
 		return 0;
 	memcpy(&head, buf, sizeof(head)); /* may not be aligned */
-	if (head.session != s->id || adler32(adler32(1, (const uint8_t *)&head, sizeof(head) - 4), buf + sizeof(head), len) != head.sum)
+	if (head.session != s->id)
 		return 0;
 	if (s->rx_busy)
 		return -1;
 	s->rx_busy = 1;
 	barrier();
-	memcpy((void *)s->rumble, head.rumble, 4);
-	s->aspect = head.aspect;
-	ready = rx_video(&s->rx, &head, buf + sizeof(head), len, plat_ms());
+	ready = rx_video(&s->rx, &head, buf + sizeof(head), len, adler32(1, (const uint8_t *)&head, sizeof(head) - 4), now);
+	if (ready) { /* all of it has been checked */
+		memcpy((void *)s->rumble, head.rumble, 4);
+		s->aspect = head.aspect;
+	}
 	barrier();
 	s->rx_busy = 0;
 	return ready;
@@ -375,15 +325,17 @@ int session_direct(const uint8_t *data, uint32_t len, uint32_t ip, uint16_t port
 	struct session *s = s_direct;
 	const struct pm_header *h = (const void *)data; /* only bytes in there */
 	struct pm_video head;
+	uint32_t now;
 	int ready;
 
 	if (!s || ip != s->ip || port != htons(PM_PORT) || len <= sizeof(head) || h->magic[0] != 'P' || h->magic[1] != 'M' ||
 	    h->version != PM_VERSION || h->type != PM_VIDEO)
 		return SESSION_NOT_DIRECT;
-	ready = take_video(s, data, len);
+	now = plat_ms();
+	ready = take_video(s, data, len, now);
 	if (ready < 0)
 		return SESSION_NOT_DIRECT;
-	s->last_packet_ms = plat_ms();
+	s->last_packet_ms = now;
 	s->packets++;
 	s->bytes += len;
 	if (ready) {
@@ -399,7 +351,7 @@ static int handle(struct session *s, const uint8_t *buf, int n)
 	const struct pm_header *h = (const void *)buf;
 
 	if (h->type == PM_VIDEO)
-		return take_video(s, buf, n) > 0;
+		return take_video(s, buf, n, s->last_packet_ms) > 0;
 	if (h->type == PM_AUDIO && n > (int)sizeof(struct pm_audio)) {
 		const struct pm_audio *a = (const void *)buf;
 

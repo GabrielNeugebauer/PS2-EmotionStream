@@ -38,6 +38,9 @@ static inline void copy_packet(uint8_t *to, const uint8_t *from, uint32_t len)
 		to[i] = from[i];
 }
 
+/* Adler-32, as in zlib. */
+uint32_t adler32(uint32_t sum, const uint8_t *p, uint32_t len);
+
 #define RX_SLOTS 6
 #define RX_FRAME_MAX (PM_MAX_FRAGS * PM_VIDEO_PAYLOAD)
 #define RX_SLOT_BYTES (RX_FRAME_MAX + 64) /* room for alignment padding */
@@ -65,11 +68,13 @@ struct rx {
 	volatile uint32_t lost; /* frames given up on */
 };
 
-/* `memory` is RX_SLOTS * RX_SLOT_BYTES, 64-byte aligned. */
+/* `memory` is RX_SLOTS * RX_SLOT_BYTES, 64-byte aligned, and on the PS2 not in the
+   data cache. */
 void rx_init(struct rx *rx, uint8_t *memory);
 
-/* Returns how many frames became ready for the decoder. */
-int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, uint32_t len, uint32_t now);
+/* `sum` is the checksum of what came before the payload. Returns how many frames became
+   ready for the decoder. */
+int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, uint32_t len, uint32_t sum, uint32_t now);
 
 /* Returns 1 if frame, flags and missing in `n` were filled in and should be sent. */
 int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now);

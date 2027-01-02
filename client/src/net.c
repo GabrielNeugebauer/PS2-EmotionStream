@@ -228,19 +228,6 @@ void net_times(struct net_times *t)
 	*t = s_times;
 }
 
-/* The driver's thread passes each packet to lwIP here. What belongs to the
-   stream is taken out before that: it saves a good part of the work, and two
-   changes of thread, for each of the 1500 packets a second. */
-static err_t (*s_lwip_input)(struct pbuf *p, struct netif *interface);
-
-static err_t input(struct pbuf *p, struct netif *interface)
-{
-	if (p->len != p->tot_len || !net_frame(p->payload, p->len))
-		return s_lwip_input(p, interface);
-	pbuf_free(p);
-	return 0; /* ERR_OK */
-}
-
 /* For whatever lwIP gets nevertheless, such as fragmented packets. */
 static void listen_thread(void *arg)
 {
@@ -298,11 +285,6 @@ int net_listen(int sock)
 	a.sin_family = AF_INET;
 	if (bind(sock, (struct sockaddr *)&a, sizeof(a)) >= 0 && getsockname(sock, (struct sockaddr *)&a, &len) >= 0)
 		s_port = a.sin_port;
-	if (netif_default) {
-		s_lwip_input = netif_default->input;
-		barrier();
-		netif_default->input = input;
-	}
 	return 0;
 }
 
