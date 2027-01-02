@@ -81,9 +81,17 @@ extern const void *MPEG_Frame(int next);
  * CPU. The rest of m_Total is parsing. */
 typedef struct {
 	u32 m_Total, m_Wait, m_Motion;
-	int m_fTop; /* whether IPU_TOP turned out to work as expected */
 } MPEGTimes;
 extern const MPEGTimes *MPEG_LastTimes(void);
+
+/* PS2-EmotionStream: what reading the next bits from IPU_TOP turned out to be like. */
+typedef struct {
+	int m_fTrusted;                     /* it is being used */
+	u32 m_Blocks;                       /* that were compared; of these there were: */
+	u32 m_Early, m_Wrong;               /* bits before the IPU was idle, right and wrong ones */
+	u32 m_Stale, m_Late;                /* still those of the block before; not there when idle */
+} MPEGTopCheck;
+extern const MPEGTopCheck *MPEG_TopCheck(void);
 
 /** Have this called about every so many CPU cycles while a picture is decoded. */
 extern void MPEG_SetBreak(void (*apFunc)(void), u32 aCycles);

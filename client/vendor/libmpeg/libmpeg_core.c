@@ -50,13 +50,17 @@ static u32 s_LocalBits;
 static u32 s_Skip;
 static int s_BDECPending; /* whether the IPU has finished the block is not known yet */
 static int s_D3Pending;   /* nor whether all of it has arrived */
-/* PS2-EmotionStream: IPU_TOP has the next 32 bits, and in bit 63 whether the IPU is
-   still busy, so that a single read tells everything that parsing needs. As that is
-   not documented well, it has to agree with IPU_CTRL a number of times first. */
+/* PS2-EmotionStream: IPU_TOP has the next 32 bits, and in bit 63 whether they are not
+   known yet. So one read tells everything that parsing needs, and maybe before the
+   IPU is idle, as it still has to write the end of the block. That is not documented
+   well: first compare with what is there once IPU_CTRL says that it is done. */
 static u64 s_Top;
 static int s_TopValid;
 static enum { TOP_UNKNOWN, TOP_TRUSTED, TOP_USELESS } s_TopState;
-static int s_TopSeen;
+static int s_TopLooks;              /* at this block */
+static int s_TopEarly;              /* there were bits before the IPU was idle: */
+static u32 s_TopBits;
+static MPEGTopCheck s_TopCheck;
 #define R_TOP ((volatile u64 *)0x10002030)
 #define TOP_CHECKS 1000
 static int s_PCT;
@@ -731,6 +735,7 @@ static inline int _ipu_finish_block(void)
 static inline void _ipu_bdec(int mbi, int dcr, int dt, int qsc, void *spaddr)
 {
     u32 ctrl;
+    int i;
 
     if (!_ipu_finish_block() || *s_pEOF)
         return;
@@ -740,7 +745,12 @@ static inline void _ipu_bdec(int mbi, int dcr, int dt, int qsc, void *spaddr)
             _ipu_broken();
             return;
         }
-        _ipu_sync_busy();
+        /* It is only about to finish, unless something is wrong. */
+        for (i = 0; i < 16 && *R_EE_IPU_CTRL & IPU_CTRL_BUSY; i++)
+            ;
+        _ipu_sync();
+        if (*s_pEOF)
+            return;
     }
     *R_EE_D3_MADR = ((u32)spaddr & ~0xf0000000) | 0x80000000;
     *R_EE_D3_QWC  = 0x30;
@@ -749,6 +759,8 @@ static inline void _ipu_bdec(int mbi, int dcr, int dt, int qsc, void *spaddr)
     s_BDECPending = 1;
     s_D3Pending   = 1;
     s_TopValid    = 0;
+    s_TopLooks    = 0;
+    s_TopEarly    = 0;
 }
 
 void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
@@ -758,30 +770,65 @@ void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr)
 
 static __attribute__((noinline)) int _ipu_block_done_checked(void)
 {
+    int lSpins = 0;
+
+    s_Top = *R_TOP;
     if (*R_EE_IPU_CTRL & IPU_CTRL_BUSY) {
-        if (s_TopState == TOP_UNKNOWN) {
-            if ((s64)s_Top >= 0)
-                s_TopState = TOP_USELESS;
-            else if (++s_TopSeen >= TOP_CHECKS)
-                s_TopState = TOP_TRUSTED;
+        if (s_TopState == TOP_UNKNOWN && (s64)s_Top >= 0) {
+            /* Right after the command it may not know of it yet. */
+            if (!s_TopLooks) {
+                s_TopCheck.m_Stale++;
+            } else if (!s_TopEarly) {
+                s_TopEarly = 1;
+                s_TopBits  = (u32)s_Top;
+            }
         }
+        s_TopLooks++;
         return 0;
     }
     s_Top = *R_TOP;
-    if ((s64)s_Top < 0)
-        s_TopState = TOP_USELESS;
+    if (s_TopState == TOP_UNKNOWN) {
+        if ((s64)s_Top < 0) {
+            s_TopCheck.m_Late++;
+            while ((s64)s_Top < 0 && ++lSpins < 100)
+                s_Top = *R_TOP;
+        }
+        if (s_TopEarly) {
+            if (s_TopBits == (u32)s_Top)
+                s_TopCheck.m_Early++;
+            else
+                s_TopCheck.m_Wrong++;
+        }
+        if (++s_TopCheck.m_Blocks >= TOP_CHECKS || lSpins == 100)
+            s_TopState = s_TopCheck.m_Wrong || lSpins == 100 ? TOP_USELESS : TOP_TRUSTED;
+        s_TopCheck.m_fTrusted = s_TopState == TOP_TRUSTED;
+    }
     return s_TopValid = 1;
 }
 
-/* PS2-EmotionStream: after _MPEG_BDEC(), whether the IPU is done with it. */
+/* PS2-EmotionStream: after _MPEG_BDEC(), whether the next bits are there. The IPU may
+   still be busy with the end of the block. */
 static inline int _ipu_block_done(void)
 {
     if (s_TopValid)
         return 1;
-    s_Top = *R_TOP;
     if (s_TopState != TOP_TRUSTED)
         return _ipu_block_done_checked();
-    return s_TopValid = (s64)s_Top >= 0;
+    s_Top = *R_TOP;
+    if ((s64)s_Top < 0 || (!s_TopLooks && *R_EE_IPU_CTRL & IPU_CTRL_BUSY)) {
+        s_TopLooks = 1;
+        return 0;
+    }
+    return s_TopValid = 1;
+}
+
+/* PS2-EmotionStream: at the end of a picture: whether the last block was all right. */
+static int _ipu_finish(void)
+{
+    if (*s_pEOF || !_ipu_finish_block())
+        return 0;
+    _ipu_sync();
+    return *R_EE_IPU_CTRL & IPU_CTRL_ECD ? _ipu_broken() : !*s_pEOF;
 }
 
 /* PS2-EmotionStream: whether a block is on its way and there is time for other things. */

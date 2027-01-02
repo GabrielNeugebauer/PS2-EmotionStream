@@ -143,6 +143,11 @@ const void *MPEG_Frame(int afNext)
     return afNext ? s_MPEG12Ctx.m_pFwdFrame : s_MPEG12Ctx.m_pBckFrame;
 }
 
+const MPEGTopCheck *MPEG_TopCheck(void)
+{
+    return &s_TopCheck;
+}
+
 int MPEG_DecodeAccessUnit(void)
 {
     int lOK;
@@ -171,7 +176,6 @@ int MPEG_DecodeAccessUnit(void)
     lOK = !s_MPEG12Ctx.m_SI.m_fEOF;
 
     s_Times.m_Total = _cycles() - lStart;
-    s_Times.m_fTop  = s_TopState == TOP_TRUSTED;
     return lOK;
 }
 
@@ -650,7 +654,8 @@ static void _mpeg12_picture_data(void)
         }
     }
 
-    _MPEG_WaitBDEC();
+    if (_MPEG_WaitBDEC())
+        _ipu_finish();
     lTime = _cycles();
     while (s_MPEG12Ctx.m_MCCount)
         _mc_run();

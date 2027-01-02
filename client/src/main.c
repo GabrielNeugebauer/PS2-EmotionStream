@@ -163,6 +163,17 @@ static int adjust(struct video_fit *f, u32 pressed, u16 held)
 
 static struct steady s_steady[2];
 
+/* Nothing pressed, but still plugged in. */
+static void release(struct pm_pad pad[2])
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		pad[i].buttons = pad[i].l2 = pad[i].r2 = 0;
+		pad[i].lx = pad[i].ly = pad[i].rx = pad[i].ry = 128;
+	}
+}
+
 static void input_thread(void *arg)
 {
 	struct pm_pad pad[2], sent[2], good[2];
@@ -215,7 +226,7 @@ static void input_thread(void *arg)
 				ignore = 0;
 			else if (!s_adjust)
 				ignore = 1;
-			memset(pad, 0, sizeof(pad));
+			release(pad);
 		} else if ((now & COMBO) == COMBO) {
 			if (fresh && now & PAD_START) {
 				s_quit = 1;
@@ -230,7 +241,7 @@ static void input_thread(void *arg)
 		if (ignore) {
 			if (!now)
 				ignore = 0;
-			memset(pad, 0, sizeof(pad)); /* do not leave anything held on the host */
+			release(pad); /* do not leave anything held on the host */
 		}
 		if (memcmp(pad, sent, sizeof(pad)) || plat_ms() - sent_ms >= INPUT_MS) {
 			session_input(&s_session, pad, s_decode_us);
@@ -721,6 +732,7 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	struct step *t = &s_steps[s_nsteps];
 	struct stream_config cfg;
 	struct result res, alone;
+	const MPEGTopCheck *top = MPEG_TopCheck();
 	char text[108], times[40], more[40];
 	u32 wanted;
 	int r;
@@ -772,10 +784,11 @@ static int measure(u32 ip, struct pm_challenge *challenge, int size, int slow)
 	MPEG_SkipMotion(1);
 	decode_alone(&alone, 0);
 	MPEG_SkipMotion(0);
-	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: drawing %s, no motion %lu%s, %lu packets %lu, input %lu",
+	snprintf(t->details[1], sizeof(t->details[1]), "%dx%d@%d: drawing %s, no motion %lu, %lu packets %lu, input %lu, top%s %lu/%lu/%lu/%lu",
 		 cfg.width, cfg.height, cfg.fps, times, UL(average_us(alone.decode, alone.shown)),
-		 MPEG_LastTimes()->m_fTop ? "" : "!", UL(res.frames ? res.packets / res.frames : 0), UL(average_us(res.receive, res.frames)),
-		 UL(average_us(res.input, res.frames)));
+		 UL(res.frames ? res.packets / res.frames : 0), UL(average_us(res.receive, res.frames)),
+		 UL(average_us(res.input, res.frames)), top->m_fTrusted ? "" : "!", UL(top->m_Early), UL(top->m_Wrong),
+		 UL(top->m_Stale), UL(top->m_Late));
 	s_nsteps++;
 	r = session_hello(s_sock, ip, s_cfg.key, challenge, ui_busy, "Finding the best picture");
 	return r == SESSION_OK ? t->ok : -1;
