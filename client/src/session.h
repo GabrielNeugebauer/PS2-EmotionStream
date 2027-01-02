@@ -12,6 +12,8 @@ uint32_t plat_ms(void);
 void plat_random(uint8_t *out, int len);
 void plat_audio(const uint8_t *pcm, uint32_t len); /* called from session_pump */
 void plat_ready(void); /* a picture can be decoded; called from session_direct */
+uint32_t plat_looked(void); /* when everything that had arrived was last passed on */
+void plat_look(void); /* do that as soon as possible, and then let session_pump() return */
 
 struct host {
 	uint32_t ip; /* network byte order */

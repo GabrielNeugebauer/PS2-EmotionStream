@@ -254,10 +254,23 @@ int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, ui
 	return ready;
 }
 
-int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now)
+/* Whether nothing has come for `ms`, although somebody looked. */
+static int quiet(struct rx *rx, uint32_t since, uint32_t ms, uint32_t now, uint32_t looked)
+{
+	if (now - since < ms)
+		return 0;
+	if ((int32_t)(looked - since) >= (int32_t)ms)
+		return 1;
+	rx->unsure = 1;
+	return 0;
+}
+
+int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now, uint32_t looked)
 {
 	struct rx_slot *s;
 	int i, last;
+
+	rx->unsure = 0;
 
 	if (rx->need_idr) {
 		if (rx->idr_ms && now - rx->idr_ms < IDR_REPEAT_MS)
@@ -278,7 +291,7 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now)
 	}
 	if (now - rx->stall_ms > GIVE_UP_MS) {
 		give_up(rx);
-		return rx_poll(rx, n, now);
+		return rx_poll(rx, n, now, looked);
 	}
 
 	s = find(rx, rx->next);
@@ -286,19 +299,17 @@ int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now)
 	memset(n->missing, 0, sizeof(n->missing));
 	if (!s) {
 		/* A later frame overtook it: every fragment is missing. */
-		if (now - rx->stall_ms < NACK_AFTER_MS)
-			return 0;
-		if (rx->stalled > 1 && now - rx->stall_ms < (uint32_t)rx->stalled * NACK_REPEAT_MS)
+		if (!quiet(rx, rx->stall_ms, rx->stalled > 1 ? rx->stalled * NACK_REPEAT_MS : NACK_AFTER_MS, now, looked))
 			return 0;
 		rx->stalled++;
 		n->flags = PM_NACK_WHOLE;
 		return 1;
 	}
-	if (s->nack_ms && now - s->nack_ms < NACK_REPEAT_MS)
+	if (s->nack_ms && !quiet(rx, s->nack_ms, NACK_REPEAT_MS, now, looked))
 		return 0;
 	/* The tail may simply not have been sent yet. */
 	last = s->highest;
-	if (rx->newest != rx->next || now - s->last_ms >= NACK_AFTER_MS)
+	if (rx->newest != rx->next || (s->got < s->nfrags && quiet(rx, s->last_ms, NACK_AFTER_MS, now, looked)))
 		last = s->nfrags;
 	n->flags = 0;
 	for (i = 0; i < last; i++) {

@@ -64,6 +64,7 @@ struct rx {
 	uint32_t idr_ms;   /* when a keyframe was last asked for */
 	uint32_t stall_ms; /* since when `next` has been holding others up */
 	int stalled;
+	int unsure;        /* rx_poll() needs a newer `looked` to decide */
 	volatile int need_idr;
 	volatile uint32_t lost; /* frames given up on */
 };
@@ -76,8 +77,10 @@ void rx_init(struct rx *rx, uint8_t *memory);
    ready for the decoder. */
 int rx_video(struct rx *rx, const struct pm_video *v, const uint8_t *payload, uint32_t len, uint32_t sum, uint32_t now);
 
-/* Returns 1 if frame, flags and missing in `n` were filled in and should be sent. */
-int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now);
+/* Returns 1 if frame, flags and missing in `n` were filled in and should be sent.
+   `looked` is when everything that had arrived was last taken out of the network
+   adapter: until then, silence does not mean that something is lost. */
+int rx_poll(struct rx *rx, struct pm_nack *n, uint32_t now, uint32_t looked);
 
 /* Decoder side. */
 struct rx_slot *rx_take(struct rx *rx);

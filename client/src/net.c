@@ -49,6 +49,8 @@ static u16 s_port;             /* of our socket, in network order */
 static u8 s_stack[8192] __attribute__((aligned(16)));
 static int s_driver;           /* the thread of the driver that passes on what arrives */
 static int s_pause, s_resume;  /* semaphores, see net_break() */
+static volatile int s_break;   /* somebody waits for s_resume */
+static volatile u32 s_looked;  /* see plat_looked() */
 static u8 s_last_stack[2048] __attribute__((aligned(16)));
 static struct net_times s_times;
 
@@ -205,13 +207,20 @@ void net_hold(int hold)
 		ChangeThreadPriority(s_driver, hold ? PRIO_HELD : PRIO_DRIVER);
 }
 
-/* Runs when nothing else wants to, which is how net_break() knows. */
+/* Runs when nothing else wants to. Then everything that has arrived is taken care of,
+   which is what net_break() and plat_look() want to know. */
 static void last_thread(void *arg)
 {
 	(void)arg;
 	for (;;) {
 		WaitSema(s_pause);
-		SignalSema(s_resume);
+		s_looked = plat_ms();
+		if (s_break) {
+			s_break = 0;
+			SignalSema(s_resume);
+		} else {
+			look();
+		}
 	}
 }
 
@@ -219,8 +228,19 @@ void net_break(void)
 {
 	if (!s_driver)
 		return;
+	s_break = 1;
 	SignalSema(s_pause);
 	WaitSema(s_resume);
+}
+
+uint32_t plat_looked(void)
+{
+	return s_looked;
+}
+
+void plat_look(void)
+{
+	SignalSema(s_pause);
 }
 
 void net_times(struct net_times *t)

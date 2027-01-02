@@ -400,9 +400,11 @@ int session_pump(struct session *s, int wait_ms)
 		return ready;
 	s->rx_busy = 1;
 	barrier();
-	n = rx_poll(&s->rx, &nack, plat_ms());
+	n = rx_poll(&s->rx, &nack, plat_ms(), plat_looked());
 	barrier();
 	s->rx_busy = 0;
+	if (s->rx.unsure)
+		plat_look();
 	if (n) {
 		header(&nack.h, PM_NACK);
 		nack.session = s->id;

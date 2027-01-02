@@ -46,6 +46,15 @@ void plat_ready(void)
 {
 }
 
+uint32_t plat_looked(void)
+{
+	return plat_ms();
+}
+
+void plat_look(void)
+{
+}
+
 /* linked with -Wl,--wrap=recvfrom */
 ssize_t __real_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *a, socklen_t *l);
 ssize_t __wrap_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *a, socklen_t *l)
