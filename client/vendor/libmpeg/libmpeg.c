@@ -29,13 +29,19 @@
 static _MPEGContext s_MPEG12Ctx;
 static s64 *s_pCurPTS;
 
-static void (*LumaOp[8])(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8) = {
-    _MPEG_put_luma, _MPEG_put_luma_X, _MPEG_put_luma_Y, _MPEG_put_luma_XY,
-    _MPEG_avg_luma, _MPEG_avg_luma_X, _MPEG_avg_luma_Y, _MPEG_avg_luma_XY};
+/* PS2-EmotionStream: by half a pixel right (1) and down (2), and whether there is
+   something to add. */
+static const _MPEGMCOp LumaOp[4][2] = {
+    {_MPEG_luma_full_put, _MPEG_luma_full_add},
+    {_MPEG_luma_x_put, _MPEG_luma_x_add},
+    {_MPEG_luma_y_put, _MPEG_luma_y_add},
+    {_MPEG_luma_xy_put, _MPEG_luma_xy_add}};
 
-static void (*ChromaOp[8])(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8) = {
-    _MPEG_put_chroma, _MPEG_put_chroma_X, _MPEG_put_chroma_Y, _MPEG_put_chroma_XY,
-    _MPEG_avg_chroma, _MPEG_avg_chroma_X, _MPEG_avg_chroma_Y, _MPEG_avg_chroma_XY};
+static const _MPEGMCOp ChromaOp[4][2] = {
+    {_MPEG_chroma_full_put, _MPEG_chroma_full_add},
+    {_MPEG_chroma_x_put, _MPEG_chroma_x_add},
+    {_MPEG_chroma_y_put, _MPEG_chroma_y_add},
+    {_MPEG_chroma_xy_put, _MPEG_chroma_xy_add}};
 
 static float s_FrameRate[16] = {
     0.0F, ((23.0F * 1000.0F) / 1001.0F),
@@ -95,11 +101,9 @@ void MPEG_Initialize(
     for (int i = 0; i < MC_SLOTS; i++) {
         _MPEGMotions *lpMotions = &s_MPEG12Ctx.m_MC[i];
 
-        lpMotions->m_pSPRBlk    = MC_SPR(i, MC_SPR_BLK);
-        lpMotions->m_pSPRMC     = MC_SPR(i, MC_SPR_REF);
-        lpMotions->m_pMBDstY    = MC_SPR(i, MC_SPR_OUT);
-        lpMotions->m_pMBDstCbCr = MC_SPR(i, MC_SPR_OUT + 256);
-        lpMotions->m_pSPRRes    = MC_SPR_RES;
+        lpMotions->m_pSPRBlk = MC_SPR(i, MC_SPR_BLK);
+        lpMotions->m_pSPRMC  = MC_SPR(i, MC_SPR_REF);
+        lpMotions->m_pSPROut = MC_SPR(i, MC_SPR_OUT);
     }
 }
 
@@ -606,11 +610,18 @@ static void _mc_run(void)
         s_MPEG12Ctx.m_pRefMotions = NULL;
     }
     if (!s_SkipMotion) {
-        if (lpMotions->m_nMotions)
-            _MPEG_do_mc(&lpMotions->m_Motion);
-        if (lpMotions->BlockOp)
-            lpMotions->BlockOp(lpMotions);
-        _dma_from_spr(lpMotions->m_pMBDstY, lpMotions->m_pDst);
+        u8 *lpOut = lpMotions->m_pSPROut;
+        s16 *lpBlk = lpMotions->m_pSPRBlk;
+
+        if (lpMotions->m_What == MC_MOTION) {
+            lpMotions->m_Luma.m_Op(lpMotions->m_Luma.m_pSrc, lpOut, lpBlk, lpMotions->m_Luma.m_X,
+                                   lpMotions->m_Luma.m_Rows, lpMotions->m_Luma.m_RowsBelow);
+            lpMotions->m_Chroma.m_Op(lpMotions->m_Chroma.m_pSrc, lpOut + 256, lpBlk + 256, lpMotions->m_Chroma.m_X,
+                                     lpMotions->m_Chroma.m_Rows, lpMotions->m_Chroma.m_RowsBelow);
+        } else if (lpMotions->m_What == MC_INTRA) {
+            _MPEG_intra_put(lpOut, lpBlk);
+        }
+        _dma_from_spr(lpOut, lpMotions->m_pDst);
     }
     if (++s_MPEG12Ctx.m_MCFirst == MC_SLOTS)
         s_MPEG12Ctx.m_MCFirst = 0;
@@ -924,7 +935,7 @@ static void _mpeg12_get_ref(_MPEGMotions *apMotions, int aX, int anY, int aDX, i
     int lSrcY             = anY + (aDY >> 1);
     int lMBX              = lSrcX >> 4;
     int lMBY              = lSrcY >> 4;
-    _MPEGMotion *lpMotion = &apMotions->m_Motion;
+    int lUVSrcX, lUVSrcY;
     void *lpSrc;
 
 #ifdef _EE
@@ -952,10 +963,9 @@ static void _mpeg12_get_ref(_MPEGMotions *apMotions, int aX, int anY, int aDX, i
     if (!(lDXY | lUVXY | lSrcX | lSrcY)) {
         if (!afResidual) {
             /* Nothing but a copy, which the DMA can do alone. */
-            apMotions->m_nMotions = 0;
-            apMotions->BlockOp    = NULL;
+            apMotions->m_What = MC_NOTHING;
             _dma_from_spr_wait(); /* the last result from there */
-            _dma_to_spr(lpSrc, apMotions->m_pMBDstY, 0x18, 0);
+            _dma_to_spr(lpSrc, apMotions->m_pSPROut, 0x18, 0);
             return;
         }
         _dma_to_spr(lpSrc, apMotions->m_pSPRMC, 0x18, 0);
@@ -964,38 +974,37 @@ static void _mpeg12_get_ref(_MPEGMotions *apMotions, int aX, int anY, int aDX, i
         _dma_to_spr(lpSrc, apMotions->m_pSPRMC, 0x30, lSrcY | (lDXY & 2) ? s_MPEG12Ctx.m_MBStride : 0);
     }
 
-    apMotions->m_nMotions = 1;
-    lpMotion->m_pSrc     = apMotions->m_pSPRMC;
-    lpMotion->m_pDstY    = (short *)apMotions->m_pSPRRes;
-    lpMotion->m_pDstCbCr = (short *)(apMotions->m_pSPRRes + 512);
-    lpMotion->m_X        = lSrcX;
-    lpMotion->m_Y        = lSrcY;
-    lpMotion->m_H        = 16;
-    lpMotion->m_fInt     = 0;
-    lpMotion->m_Field    = 0;
-    /* How much further right and down that is than half of m_X and m_Y: 0 or 1. */
-    lpMotion->m_UVAddX   = (lUVX >> 1) - (aDX >> 2);
-    lpMotion->m_UVAddY   = (lUVY >> 1) - (aDY >> 2);
-    lpMotion->MC_Luma    = LumaOp[lDXY];
-    lpMotion->MC_Chroma  = ChromaOp[lUVXY];
+    /* Half of where the luminance is, and maybe one more: 0 to 8, and 8 down is the
+       first line of the macroblock below. */
+    lUVSrcX = (lSrcX >> 1) + (lUVX >> 1) - (aDX >> 2);
+    lUVSrcY = (lSrcY >> 1) + (lUVY >> 1) - (aDY >> 2);
+
+    apMotions->m_What             = MC_MOTION;
+    apMotions->m_Luma.m_Op        = LumaOp[lDXY][afResidual];
+    apMotions->m_Luma.m_pSrc      = apMotions->m_pSPRMC + lSrcY * 16;
+    apMotions->m_Luma.m_X         = lSrcX;
+    apMotions->m_Luma.m_Rows      = 16 - lSrcY;
+    apMotions->m_Luma.m_RowsBelow = lSrcY + (lDXY >> 1);
+
+    apMotions->m_Chroma.m_Op        = ChromaOp[lUVXY][afResidual];
+    apMotions->m_Chroma.m_pSrc      = apMotions->m_pSPRMC + 256 + (lUVSrcY & 7) * 8 + (lUVSrcY >> 3) * 768;
+    apMotions->m_Chroma.m_X         = lUVSrcX;
+    apMotions->m_Chroma.m_Rows      = 8 - (lUVSrcY & 7);
+    apMotions->m_Chroma.m_RowsBelow = (lUVSrcY & 7) + (lUVXY >> 1);
 }
 
 /* Motion compensation */
 static void _mpeg2_mc(int aMBA, int aMBType, int aPMV[2][2][2], int aMBAI)
 {
     _MPEGMotions *lpMotions = s_MPEG12Ctx.m_pCurMotions;
-    int lfResidual          = aMBAI == 1 && aMBType & _MPEG_MBT_PATTERN;
+    int lfResidual          = aMBAI == 1 && (aMBType & _MPEG_MBT_PATTERN) != 0;
 
     lpMotions->m_pDst = s_MPEG12Ctx.m_pCurFrame + aMBA;
 
     if (aMBType & _MPEG_MBT_INTRA) {
-        lpMotions->m_nMotions = 0;
-        lpMotions->m_pSrc     = lpMotions->m_pSPRBlk;
-        lpMotions->BlockOp    = _MPEG_put_block_fr;
+        lpMotions->m_What = MC_INTRA;
         return;
     }
-    lpMotions->m_pSrc  = lpMotions->m_pSPRRes;
-    lpMotions->BlockOp = lfResidual ? _MPEG_add_block_frfr : _MPEG_put_block_fr;
     _mpeg12_get_ref(lpMotions, s_MPEG12Ctx.m_pMBXY[aMBA].m_X << 4, s_MPEG12Ctx.m_pMBXY[aMBA].m_Y << 4,
                     aPMV[0][0][0], aPMV[0][0][1], lfResidual);
 }

@@ -87,50 +87,32 @@ typedef struct _MPEGMacroBlock8
     unsigned char m_Cr[8][8];
 } _MPEGMacroBlock8;
 
-typedef struct _MPEGMotion
-{
-    unsigned char *m_pSrc;
-    short *m_pDstY;
-    short *m_pDstCbCr;
-    int m_X;
-    int m_Y;
-    int m_H;
-    int m_fInt;
-    int m_Field;
-
-    // These are used from assembly, supress linter warnings.
-    // cppcheck-suppress unusedStructMember
-    void (*MC_Luma)(struct _MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int tmpa, int a7, int a8);
-    // cppcheck-suppress unusedStructMember
-    void (*MC_Chroma)(struct _MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int tmpa, int a7, int a8);
-    int m_UVAddX; /* PS2-EmotionStream, see _mpeg12_get_ref() */
-    int m_UVAddY;
-} _MPEGMotion;
+/* PS2-EmotionStream: see libmpeg_mc.S. */
+typedef void (*_MPEGMCOp)(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
 
 typedef struct _MPEGMotions
 {
-    unsigned char *m_pMBDstY;
-    unsigned char *m_pMBDstCbCr;
-    unsigned char *m_pSrc;
-    unsigned char *m_pSPRBlk;
-    unsigned char *m_pSPRRes;
-    unsigned char *m_pSPRMC;
-    int m_Stride;
-    int m_nMotions;
-    void (*BlockOp)(struct _MPEGMotions *arg0);
-    _MPEGMotion m_Motion;
-    /* PS2-EmotionStream: where the result goes after the scratchpad. */
-    void *m_pDst;
+    /* in the scratchpad */
+    s16 *m_pSPRBlk; /* from the IPU */
+    u8 *m_pSPRMC;   /* four macroblocks of the previous picture */
+    u8 *m_pSPROut;  /* the result */
+    enum { MC_NOTHING, MC_INTRA, MC_MOTION } m_What;
+    struct
+    {
+        _MPEGMCOp m_Op;
+        const u8 *m_pSrc;
+        int m_X, m_Rows, m_RowsBelow;
+    } m_Luma, m_Chroma;
+    void *m_pDst; /* where the result goes after the scratchpad */
 } _MPEGMotions;
 
 /* PS2-EmotionStream: this many macroblocks can be at different stages. Each has
-   its place in the scratchpad, and there is one for the prediction. */
+   its place in the scratchpad. */
 #define MC_SLOTS 5
 #define MC_SPR(slot, offset) ((void *)(0x70000000 + (slot) * 0xA80 + (offset)))
 #define MC_SPR_BLK 0     /* from the IPU, 16 bits */
 #define MC_SPR_REF 0x300 /* four macroblocks of the previous picture */
 #define MC_SPR_OUT 0x900 /* the result */
-#define MC_SPR_RES ((void *)0x70003D00)
 
 typedef struct _MPEGContext
 {
@@ -187,28 +169,22 @@ extern void _MPEG_SetQSTIVFAS(void);
 extern void _MPEG_SetPCT(unsigned int arg0);
 extern void _MPEG_BDEC(int mbi, int dcr, int dt, int qsc, void *spaddr);
 extern int _MPEG_WaitBDEC(void);
-extern void _MPEG_do_mc(_MPEGMotion *arg0);
-extern void _MPEG_put_luma(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_luma_X(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_luma_Y(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_luma_XY(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_chroma(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_chroma_X(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_chroma_Y(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_chroma_XY(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_luma(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_luma_X(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_luma_Y(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_luma_XY(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_chroma(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_chroma_X(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_chroma_Y(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_avg_chroma_XY(_MPEGMotion *m, u8 *a2, short *a3, int a4, int var1, int ta, int a7, int a8);
-extern void _MPEG_put_block_fr(_MPEGMotions *arg0);
-extern void _MPEG_put_block_fl(_MPEGMotions *arg0);
-extern void _MPEG_put_block_il(_MPEGMotions *arg0);
-extern void _MPEG_add_block_ilfl(_MPEGMotions *arg0);
-extern void _MPEG_add_block_frfr(_MPEGMotions *arg0);
-extern void _MPEG_add_block_frfl(_MPEGMotions *arg0);
+extern void _MPEG_luma_full_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_full_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_x_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_x_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_y_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_y_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_xy_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_luma_xy_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_full_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_full_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_x_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_x_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_y_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_y_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_xy_put(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_chroma_xy_add(const u8 *src, u8 *dst, const s16 *diff, int x, int rows, int rows_below);
+extern void _MPEG_intra_put(u8 *dst, const s16 *src);
 
 #endif /* __libmpeg_internal_H */

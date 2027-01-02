@@ -8,7 +8,7 @@ IRX = ps2dev9 netman smap freesd audsrv
 OBJ = main ui save net session rx sha256 audio pad video
 
 EE_OBJS = $(OBJ:%=build/%.o) $(IRX:%=build/%_irx.o) build/rpc_server.o $(MPEG_OBJS)
-MPEG_OBJS = build/libmpeg.o build/libmpeg_op.o
+MPEG_OBJS = build/libmpeg.o build/libmpeg_mc.o
 TEST_OBJS = build/selftest.o build/clip.o build/video.o $(MPEG_OBJS)
 
 EE_CFLAGS = -std=gnu11 -Wextra -Ivendor/libmpeg -Isrc -MMD -MP
@@ -32,7 +32,7 @@ build/%.o: vendor/netman/%.c
 	$(DIR_GUARD)
 	$(EE_C_COMPILE) -c $< -o $@
 
-build/%.o: vendor/libmpeg/%.s
+build/%.o: vendor/libmpeg/%.S
 	$(DIR_GUARD)
 	$(EE_CC) -c $< -o $@
 
@@ -55,6 +55,10 @@ build/clip.c: $(CLIP)
 build/clip.o: build/clip.c
 	$(EE_C_COMPILE) -c $< -o $@
 
+# Compares the motion compensation with a simple version of it
+mctest.elf: build/mctest.o build/libmpeg_mc.o
+	$(EE_CC) -T$(EE_LINKFILE) -O2 -o $@ $^ $(EE_LDFLAGS) -ldebug
+
 selftest.elf: $(TEST_OBJS)
 	$(EE_CC) -T$(EE_LINKFILE) -O2 -o $@ $^ -Wl,--wrap=MPEG_DecodeAccessUnit $(EE_LDFLAGS) $(EE_LIBS)
 
@@ -67,7 +71,7 @@ replay.elf: $(EE_OBJS) build/replay.o build/clip.o
 	$(EE_CC) -T$(EE_LINKFILE) -O2 -o $@ $^ $(WRAP:%=-Wl,--wrap=%) $(EE_LDFLAGS) $(EE_LIBS)
 
 clean:
-	rm -rf build $(EE_BIN) selftest.elf replay.elf
+	rm -rf build $(EE_BIN) selftest.elf mctest.elf replay.elf
 
 .PHONY: all clean
 .PRECIOUS: build/%_irx.c

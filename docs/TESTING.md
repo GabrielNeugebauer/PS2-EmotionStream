@@ -5,6 +5,8 @@
 | `tests/test_stream.py` | Host and the client's network code: pairing, frame rate, sound, recovery from 1, 5 and 40 % packet loss | `python3 tests/test_stream.py` (needs gcc) |
 | `tests/test_input.py` | Virtual controller and rumble, through the kernel | `python3 tests/test_input.py` |
 | `tests/test_version.py` | That all programs say the same version | `python3 tests/test_version.py` |
+| `tests/test_driver.py` | Parts of the client on their own: taking packets from the network adapter, checksums, when packets are asked for again, the D-pad | `python3 tests/test_driver.py` (needs gcc) |
+| `mctest.elf` | Motion compensation on the PS2, against a simple version of it, and how many cycles it takes | `make -C client mctest.elf` |
 | `selftest.elf` | IPU decoding and display on the PS2 | `make -C client selftest.elf CLIP=clip.bin` |
 | `replay.elf` | The whole application against two fake PCs inside the ELF, which take turns for ever: pairing, speed test, streaming, changing the PC, and one that only gets its sound across. The menu titles show how many packets were left unread at worst; over 64 would freeze a real console | `make -C client replay.elf CLIP=pack.bin` |
 
@@ -15,7 +17,7 @@ MPEG-2, 640x448 or smaller, with sides divisible by 16 and no B-frames:
 
 `tests/make_pack.py pack.bin` makes the clips for `replay.elf` (needs ffmpeg).
 
-Both ELFs run in [Play!](https://purei.org), which needs no BIOS:
+All three ELFs run in [Play!](https://purei.org), which needs no BIOS:
 `Play --elf client/replay.elf`. Its colour conversion is simplified, so black
 looks dark grey there.
 
