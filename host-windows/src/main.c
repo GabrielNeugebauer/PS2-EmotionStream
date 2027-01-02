@@ -1,6 +1,7 @@
 /* The window. Shows what is going on, takes the PIN, and shows live what the
    PS2's controllers send and what became of it. */
 #include "host.h"
+#include "version.h"
 
 #include <commctrl.h>
 #include <iphlpapi.h>
@@ -318,7 +319,7 @@ static int run_window(enum source source, int audio, const char *bind_to)
 	r = (RECT){0, 0, px(600), px(480)};
 	AdjustWindowRectExForDpi(&r, style, FALSE, 0, s_dpi);
 	RegisterClassW(&class);
-	s_window = CreateWindowExW(0, class.lpszClassName, L"PS2-EmotionStream", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+	s_window = CreateWindowExW(0, class.lpszClassName, L"PS2-EmotionStream " PM_APP_VERSION, style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
 				   r.bottom - r.top, NULL, NULL, class.hInstance, NULL);
 	create_controls();
 	error = server_start(source, audio, bind_to);
@@ -326,6 +327,7 @@ static int run_window(enum source source, int audio, const char *bind_to)
 		MessageBoxA(NULL, error, "PS2-EmotionStream", MB_ICONERROR);
 		return 1;
 	}
+	log_line("PS2-EmotionStream " PM_APP_VERSION);
 	log_line("Listening on UDP port %d. If Windows Firewall asks, allow access on private networks.", PM_PORT);
 	refresh();
 	SetTimer(s_window, 1, 100, NULL);
@@ -352,6 +354,7 @@ static int run_headless(enum source source, int audio, const char *bind_to)
 		log_line("%s", error);
 		return 1;
 	}
+	log_line("PS2-EmotionStream " PM_APP_VERSION);
 	log_line("ready on UDP port %d", PM_PORT);
 	while (fgets(line, sizeof(line), stdin))
 		if (line[0] >= '0' && line[0] <= '9')

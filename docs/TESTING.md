@@ -4,6 +4,7 @@
 |---|---|---|
 | `tests/test_stream.py` | Host and the client's network code: pairing, frame rate, sound, recovery from 1, 5 and 40 % packet loss | `python3 tests/test_stream.py` (needs gcc) |
 | `tests/test_input.py` | Virtual controller and rumble, through the kernel | `python3 tests/test_input.py` |
+| `tests/test_version.py` | That all programs say the same version | `python3 tests/test_version.py` |
 | `selftest.elf` | IPU decoding and display on the PS2 | `make -C client selftest.elf CLIP=clip.bin` |
 | `replay.elf` | The whole application against two fake PCs inside the ELF, which take turns for ever: pairing, speed test, streaming, changing the PC, and one that only gets its sound across. The menu titles show how many packets were left unread at worst; over 64 would freeze a real console | `make -C client replay.elf CLIP=pack.bin` |
 

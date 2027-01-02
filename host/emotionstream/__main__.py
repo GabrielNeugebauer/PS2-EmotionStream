@@ -2,6 +2,12 @@ import argparse
 import sys
 import threading
 
+from . import __version__
+
+if "--version" in sys.argv[1:]:  # also without the dependencies
+    print(f"PS2-EmotionStream {__version__}")
+    sys.exit()
+
 try:
     from . import media
 except (ImportError, ValueError) as e:
@@ -19,7 +25,7 @@ def read_pins(server):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="emotionstream", description="Stream this PC to a PlayStation 2.",
+    parser = argparse.ArgumentParser(prog="emotionstream", description=f"PS2-EmotionStream {__version__}: stream this PC to a PlayStation 2.",
                                      epilog="Developed by @GabrielNeugebauer")
     parser.add_argument("--source", choices=["auto", "portal", "x11", "test"], default="auto",
                         help="where the picture comes from (default: portal on Wayland, else x11)")
@@ -27,6 +33,7 @@ def main():
     parser.add_argument("--config", default=default_path(), help="settings file (default: %(default)s)")
     parser.add_argument("--bind", default="", metavar="ADDRESS", help="only listen on this address")
     parser.add_argument("--show-input", action="store_true", help="print every button the PS2 sends")
+    parser.add_argument("--version", action="store_true", help="print the version and quit")
     args = parser.parse_args()
 
     media.init()
@@ -38,6 +45,7 @@ def main():
         server = Server(Config(args.config), source, not args.no_audio, args.bind, args.show_input)
     except OSError as e:
         sys.exit(f"Cannot listen on UDP port {protocol.PORT}: {e}")
+    log(f"PS2-EmotionStream {__version__}")
     log(f"{server.config['name']} is ready on UDP port {protocol.PORT}, picture source: {source}")
     threading.Thread(target=read_pins, args=(server,), daemon=True).start()
     try:

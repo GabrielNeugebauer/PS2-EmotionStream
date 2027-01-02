@@ -16,6 +16,7 @@
 #include "net.h"
 #include "pad.h"
 #include "steady.h"
+#include "version.h"
 #include "save.h"
 #include "session.h"
 #include "sha256.h"
@@ -537,6 +538,7 @@ static void stream(struct result *res, u32 limit, const char *test)
 	if (!s_session.ended && res->delays) {
 		char text[108];
 
+		session_report(&s_session, "version " PM_APP_VERSION);
 		snprintf(text, sizeof(text), "D-pad: pressed %lu times, %lu false releases held back",
 			 UL(s_steady[0].presses + s_steady[1].presses), UL(s_steady[0].bounces + s_steady[1].bounces));
 		session_report(&s_session, text);
@@ -806,6 +808,7 @@ static int send_details(u32 ip, struct pm_challenge *challenge)
 	cfg.audio = 0;
 	cfg.flags |= PM_START_TEST;
 	if (session_start(&s_session, s_sock, ip, s_cfg.key, challenge, &cfg, s_rx_memory, ui_busy, "Finishing") == SESSION_OK) {
+		session_report(&s_session, "version " PM_APP_VERSION);
 		for (i = 0; i < 2 * s_nsteps; i++)
 			session_report(&s_session, s_steps[i / 2].details[i % 2]);
 		session_stop(&s_session);
@@ -1114,7 +1117,7 @@ static void main_menu(int have_net)
 
 	for (;;) {
 		int n = 0, i, r, first_action;
-		char title[40], ip[16];
+		char title[40], hint[40], ip[16];
 
 		if (have_net && !searched) {
 			if (wait_for_network()) {
@@ -1152,7 +1155,8 @@ static void main_menu(int have_net)
 		} else {
 			snprintf(title, sizeof(title), "PS2-EmotionStream  (no network)");
 		}
-		r = ui_menu(title, it, n, &sel, "X Select", 0);
+		snprintf(hint, sizeof(hint), "%-*s%s", (int)(UI_COLS - sizeof("v" PM_APP_VERSION) + 1), "X Select", "v" PM_APP_VERSION);
+		r = ui_menu(title, it, n, &sel, hint, 0);
 		stir(&sel, sizeof(sel));
 		if (r < 0)
 			continue;
@@ -1175,7 +1179,7 @@ static void main_menu(int have_net)
 			settings();
 			searched = 0;
 		} else if (r == 4) {
-			ui_message("Credits", "PS2-EmotionStream\n"
+			ui_message("Credits", "PS2-EmotionStream " PM_APP_VERSION "\n"
 				   "Developed by @GabrielNeugebauer\n"
 				   "\n"
 				   "Uses libmpeg by Eugene Plotnikov and ps2sdk by the ps2dev community.");

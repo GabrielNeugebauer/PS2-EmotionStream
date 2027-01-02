@@ -22,8 +22,8 @@ build/%.o: ../client/src/%.c | build
 	$(PREFIX)clang $(CFLAGS) -c $< -o $@
 build/%.o: vendor/ViGEmClient/%.cpp | build
 	$(PREFIX)clang++ -O2 -w -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -Ivendor/ViGEmClient/include -c $< -o $@
-build/app.o: src/app.rc src/app.manifest src/app.ico | build
-	cd src && $(PREFIX)windres app.rc ../build/app.o
+build/app.o: ../client/src/version.h src/app.rc src/app.manifest src/app.ico | build
+	cd src && $(PREFIX)windres -I../../client/src app.rc ../build/app.o
 build:
 	mkdir -p build
 
