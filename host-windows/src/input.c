@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <xinput.h>
 
 #include "ViGEmClient.h"
 
@@ -36,6 +37,8 @@ static struct {
 	double start_since; /* 0: not held, -1: already handled */
 } s_port[2];
 static unsigned s_mouse_buttons;
+static volatile LONG s_dpad; /* what Windows was told last: XUSB_GAMEPAD_DPAD_* of both */
+static HANDLE s_watch, s_watch_stop;
 static float s_rest[3];
 
 const char *button_names(char *out, int size, unsigned buttons)
@@ -98,6 +101,73 @@ static void connect_bus(void)
 		log_line("Controllers will not work in games: ViGEmBus error %08x", (unsigned)e);
 }
 
+/* Other programs, such as Steam, can turn controllers into arrow keys or into another
+   controller. A game that takes both sees every press of the D-pad twice, and that
+   looks like a fault of this program. So tell when it happens. Only the four arrow
+   keys are looked at, and only right after a press of the D-pad. */
+static DWORD WINAPI watch_thread(void *arg)
+{
+	static const int keys[4] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT}; /* in the order of the bits */
+	DWORD (WINAPI *get_state)(DWORD, XINPUT_STATE *) = NULL;
+	HMODULE dll = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	unsigned held = 0, pressed = 0, before = 0, slots = 0;
+	int i, presses = 0, as_keys = 0, as_pads = 0, key_seen = 0, pad_seen = 0;
+	double until = 0;
+
+	(void)arg;
+	if (dll)
+		get_state = (DWORD (WINAPI *)(DWORD, XINPUT_STATE *))(void *)GetProcAddress(dll, "XInputGetState");
+	while (WaitForSingleObject(s_watch_stop, 4) == WAIT_TIMEOUT) {
+		unsigned dpad = (unsigned)s_dpad, down = 0;
+		int pads = 0;
+
+		if (!(dpad & ~held) && now() > until) {
+			held = dpad;
+			for (before = i = 0; i < 4; i++) /* not because of the D-pad */
+				before |= GetAsyncKeyState(keys[i]) & 0x8000 ? 1u << i : 0;
+			continue;
+		}
+		for (i = 0; i < 4; i++)
+			down |= GetAsyncKeyState(keys[i]) & 0x8000 ? 1u << i : 0;
+		if (dpad & ~held) {
+			pressed = dpad & ~held;
+			presses++;
+			key_seen = pad_seen = 0;
+			slots = 15; /* asking for those that are not there is slow, so only once */
+			until = now() + 0.15;
+		}
+		held = dpad;
+		for (i = 0; i < 4 && get_state; i++) {
+			XINPUT_STATE st;
+
+			if (!(slots >> i & 1))
+				continue;
+			if (get_state(i, &st) != ERROR_SUCCESS)
+				slots &= ~(1u << i);
+			else if (st.Gamepad.wButtons & pressed)
+				pads++;
+		}
+		if (down & pressed & ~before && !key_seen) {
+			key_seen = 1;
+			if (++as_keys == 2)
+				log_line("The D-pad also arrives as arrow keys: another program on this PC does that, and games may "
+					 "see each press twice. If Steam is running, close it or look at its controller settings.");
+		}
+		if (pads > 1 && !pad_seen) {
+			pad_seen = 1;
+			if (++as_pads == 2)
+				log_line("The D-pad also arrives from a second controller: another program on this PC does that, and "
+					 "games may see each press twice.");
+		}
+	}
+	if (presses)
+		log_line("D-pad: %d presses passed on to Windows, %d also seen as arrow keys, %d also on a second controller",
+			 presses, as_keys, as_pads);
+	if (dll)
+		FreeLibrary(dll);
+	return 0;
+}
+
 void input_open(void)
 {
 	memset(s_port, 0, sizeof(s_port));
@@ -106,6 +176,9 @@ void input_open(void)
 	s_failed = 0;
 	input_tag = 0;
 	connect_bus();
+	s_dpad = 0;
+	s_watch_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+	s_watch = s_watch_stop ? CreateThread(NULL, 0, watch_thread, NULL, 0, NULL) : NULL;
 }
 
 static void plug_in(int port)
@@ -234,6 +307,7 @@ void input_update(int port, const struct pm_pad *pad)
 		plug_in(port);
 	if (s_port[port].target && memcmp(&r, &s_port[port].sent, sizeof(r))) {
 		s_port[port].sent = r;
+		InterlockedExchange(&s_dpad, (s_port[0].sent.wButtons | s_port[1].sent.wButtons) & 15);
 		vigem_target_x360_update(s_bus, s_port[port].target, r);
 	}
 }
@@ -263,6 +337,14 @@ void input_close(void)
 {
 	int i;
 
+	if (s_watch) {
+		SetEvent(s_watch_stop);
+		WaitForSingleObject(s_watch, INFINITE);
+		CloseHandle(s_watch);
+	}
+	if (s_watch_stop)
+		CloseHandle(s_watch_stop);
+	s_watch = s_watch_stop = NULL;
 	mouse_buttons(0);
 	for (i = 0; i < 2; i++)
 		if (s_port[i].target) {
