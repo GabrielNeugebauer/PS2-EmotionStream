@@ -164,7 +164,8 @@ def test_speed(tmp, host):
 
 
 def main():
-    tests = [test_pairing, test_clean, test_loss_1, test_loss_5, test_loss_40, test_30fps, test_old_client, test_speed]
+    together = [test_pairing, test_loss_1, test_loss_5, test_loss_40, test_30fps, test_old_client]
+    alone = [test_clean, test_speed]  # they measure the frame rate, and every stream needs an encoder
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
         build(tmp)
@@ -179,11 +180,12 @@ def main():
             finally:
                 host.proc.terminate()
 
-        with ThreadPoolExecutor(len(tests)) as pool:
-            for error in pool.map(one, range(2, 2 + len(tests)), tests):
-                if error:
-                    failed += 1
-                    print(error)
+        with ThreadPoolExecutor(len(together)) as pool:
+            errors = list(pool.map(one, range(2, 2 + len(together)), together))
+        errors += [one(2 + len(together) + i, test) for i, test in enumerate(alone)]
+        for error in filter(None, errors):
+            failed += 1
+            print(error)
     print("FAILED" if failed else "OK")
     return failed
 
